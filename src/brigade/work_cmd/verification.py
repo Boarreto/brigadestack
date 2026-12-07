@@ -1065,7 +1065,7 @@ def _planned_commands_identity(commands: list[str | list[str]]) -> list[str]:
     return [_normalize_command_identity(command) for command in commands]
 
 
-def _receipt_planned_commands_identity(receipt: dict[str, Any]) -> list[str] | None:
+def _receipt_planned_commands_identity(receipt: dict[str, Any], *, require_complete: bool = False) -> list[str] | None:
     """Return normalized command identity from a verify receipt."""
     planned = receipt.get("planned_commands")
     if isinstance(planned, list) and all(isinstance(item, str) for item in planned):
@@ -1076,9 +1076,10 @@ def _receipt_planned_commands_identity(receipt: dict[str, Any]) -> list[str] | N
     display: list[str] = []
     for command in commands:
         command_text = command.get("command") if isinstance(command, dict) else None
-        if not isinstance(command_text, str) or not command_text.strip():
+        if isinstance(command_text, str) and (not require_complete or command_text.strip()):
+            display.append(_normalize_command_identity(command_text))
+        elif require_complete:
             return None
-        display.append(_normalize_command_identity(command_text))
     return display or None
 
 

@@ -58,7 +58,7 @@ def _recent_receipts(target: Path) -> Iterator[dict[str, Any]]:
         receipts = []
         for name in group:
             receipt = verification._verify_read_receipt(root / name)
-            if receipt is None or not verification._receipt_planned_commands_identity(receipt):
+            if receipt is None or not verification._receipt_planned_commands_identity(receipt, require_complete=True):
                 # An unreadable receipt or unknown command makes this group ambiguous.
                 return
             receipts.append(receipt)

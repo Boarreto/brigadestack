@@ -1165,7 +1165,8 @@ def test_verify_warns_before_retrying_uncaptured_failed_command(tmp_target, monk
     assert f"warning: brigade outcome capture brigade-work --run-id {failed['run_id']}" in err
 
 
-def test_verify_blocks_before_retrying_uncaptured_failed_command(tmp_target, monkeypatch, capsys):
+@pytest.mark.parametrize("legacy", [False, True], ids=["planned", "partial-legacy"])
+def test_verify_blocks_before_retrying_uncaptured_failed_command(tmp_target, monkeypatch, capsys, legacy):
     from brigade.work_cmd import verification
 
     _init_verify_target_with_head(tmp_target)
@@ -1174,6 +1175,11 @@ def test_verify_blocks_before_retrying_uncaptured_failed_command(tmp_target, mon
 
     verification.verify_run(target=tmp_target, commands=["false"], timeout=60)
     failed = verification._verify_receipts(tmp_target)[0]
+    if legacy:
+        failed.pop("planned_commands")
+        failed.pop("digests")
+        failed["commands"].append({"status": "failed"})
+        localio.write_json(Path(failed["path"]) / "receipt.json", failed)
     before = _count_verify_run_dirs(tmp_target)
     rc = verification.verify_run(target=tmp_target, commands=["false"], timeout=60)
     assert rc == 1
