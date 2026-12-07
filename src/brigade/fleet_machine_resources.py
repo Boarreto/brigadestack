@@ -9,9 +9,12 @@ Meaning of each reading (all are node-reported fractions in 0 to 1):
 
 * CPU ``load``: CPU busy share over about one second on Linux, or one-minute
   load average divided by CPU count (capped at 1) when sampling is unavailable.
-  The Hub does not store which of the two it received, so the card says "load".
+  The Hub does not store which of the two it received. The card uses the name the
+  Capacity page already gives the same value, "CPU utilization", and its note
+  states the fallback.
 * RAM ``memory_pressure``: ``1 - MemAvailable / MemTotal``, the share of RAM not
-  available to new work. It is not process memory use.
+  available to allocate. It is not process memory use, and a missing reading
+  shows as "No reading", never as a percentage.
 * Swap ``swap_pressure``: share of swap in use.
 * Disk: no node reports disk space to the Hub, so the card is always unavailable.
 
@@ -42,7 +45,6 @@ MAX_NODES = 200
 MAX_TTL_SECONDS = 86400
 # Mirrors the telemetry status enum the Hub accepts; anything else is not echoed.
 KNOWN_STATUSES = ("available", "busy", "draining", "unavailable", "unknown")
-_METRICS = (("cpu", "CPU load"), ("memory", "RAM unavailable"), ("swap", "Swap in use"))
 _ABSENT = "not reported"
 _INVALID = "invalid value ignored"
 
@@ -64,6 +66,29 @@ class MachineResources:
 
 
 _MISSING = MachineResources(UNKNOWN, "no telemetry snapshot")
+_NOT_CURRENT = ("offline", "stale")
+
+
+def reconcile(reading: MachineResources | None, *, status: str, has_machine: bool) -> MachineResources:
+    """Align a snapshot with the Capacity page's own verdict on the same machine.
+
+    The page withholds CPU and placement load for a machine whose status is stale or offline, and
+    shows none for a machine with no telemetry record. The panel follows, so the two never disagree:
+    a snapshot still inside its report TTL is withheld when the page calls the machine stale, because
+    placement may apply a stricter policy TTL than the report's own.
+    """
+    current = reading or _MISSING
+    if not has_machine:
+        return MachineResources(UNKNOWN, "capacity has no telemetry record for this machine", status=current.status)
+    if status in _NOT_CURRENT and current.state == FRESH:
+        return MachineResources(
+            STALE,
+            f"capacity status is {status}",
+            age_seconds=current.age_seconds,
+            ttl_seconds=current.ttl_seconds,
+            status=current.status,
+        )
+    return current
 
 
 def _fraction(value: object) -> tuple[float | None, str]:
@@ -198,7 +223,7 @@ def _percent(value: float) -> str:
 
 def _card(metric: str, title: str, headline: str, note: str, *, bar: float | None = None, tone: str = "") -> str:
     meter = (
-        f'<progress value="{round(bar * 100)}" max="100" aria-label="{_esc(title)}"></progress>'
+        f'<progress value="{round(bar * 100)}" max="100" aria-label="{_esc(title)} {_esc(headline)}"></progress>'
         if bar is not None
         else ""
     )
@@ -220,12 +245,15 @@ def render_panel(resources: MachineResources | None) -> str:
     reading = resources or _MISSING
     fresh = reading.state == FRESH
     gaps = reading.gaps or {}
+    absent = "No reading"
     cards = []
-    cpu_note = "Node-reported, 0 to 100%. Busy share, or load average per CPU when sampling is unavailable."
+    cpu_note = "Node-reported, 0 to 100%. A busy share, or load average per CPU when sampling is unavailable."
     cards.append(
-        _card("cpu", "CPU load", _percent(reading.cpu), cpu_note, bar=reading.cpu)
+        _card("cpu", "CPU utilization", _percent(reading.cpu), cpu_note, bar=reading.cpu)
         if fresh and reading.cpu is not None
-        else _card("cpu", "CPU load", "Unknown", gaps.get("cpu", "") if fresh else _withheld(reading), tone="unknown")
+        else _card(
+            "cpu", "CPU utilization", absent, gaps.get("cpu", "") if fresh else _withheld(reading), tone="unknown"
+        )
     )
     swap = (
         f"Swap in use {_percent(reading.swap)}"
@@ -234,14 +262,23 @@ def render_panel(resources: MachineResources | None) -> str:
         if fresh and "swap" in gaps
         else "Swap: no current reading"
     )
-    ram_note = f"Share of RAM not available to new work (1 - MemAvailable/MemTotal), not process use. {swap}."
+    ram_note = (
+        "Share of RAM not available to allocate (1 - MemAvailable/MemTotal), not process use. "
+        f"A missing reading shows as No reading. {swap}."
+    )
     cards.append(
-        _card("memory", "RAM unavailable", _percent(reading.memory), ram_note, bar=reading.memory)
+        _card(
+            "memory",
+            "RAM unavailable to allocate",
+            f"{_percent(reading.memory)} unavailable",
+            ram_note,
+            bar=reading.memory,
+        )
         if fresh and reading.memory is not None
         else _card(
             "memory",
-            "RAM unavailable",
-            "Unknown",
+            "RAM unavailable to allocate",
+            absent,
             gaps.get("memory", "") if fresh else _withheld(reading),
             tone="unknown",
         )
@@ -249,12 +286,11 @@ def render_panel(resources: MachineResources | None) -> str:
     cards.append(_card("disk", "Disk", "Unavailable", "No node reports disk space to the Hub.", tone="unknown"))
     if reading.state == UNKNOWN:
         headline, note = "Unknown", reading.reason[:1].upper() + reading.reason[1:]
-    elif fresh:
-        headline = "Fresh"
-        note = f"Observed {_age(reading.age_seconds)} ago, TTL {reading.ttl_seconds}s. Node status: {reading.status}."
     else:
-        headline = "Stale"
+        headline = "Fresh" if fresh else "Stale"
         note = f"Observed {_age(reading.age_seconds)} ago, TTL {reading.ttl_seconds}s. Node status: {reading.status}."
+        if not fresh:
+            note += f" {reading.reason[:1].upper() + reading.reason[1:]}."
     cards.append(_card("diagnostics", "Diagnostics", headline, note, tone="" if fresh else "unknown"))
     return (
         f'<section class="resource-panel" aria-label="Resource telemetry" data-state="{reading.state}">'

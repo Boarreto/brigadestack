@@ -1,9 +1,12 @@
 # Fleet Hub machine resource cards
 
-The resource panel shows four cards for one machine: CPU load, RAM unavailable,
-disk and diagnostics. It lives in `src/brigade/fleet_machine_resources.py` and
-reads a snapshot each node already sends to the Hub. It adds no collector, no
-permission and no host command.
+The resource panel shows four cards for one machine: CPU utilization, RAM
+unavailable to allocate, disk and diagnostics. It appears in the detail pane of
+each machine on the Capacity Machines tab (`/deck/capacity`), under the machine's
+fields, with a one-line count of fresh, stale and unknown machines above the
+list. The code lives in `src/brigade/fleet_machine_resources.py` and reads a
+snapshot each node already sends to the Hub. It adds no collector, no permission
+and no host command.
 
 ## Source and units
 
@@ -13,16 +16,19 @@ Each reading is a node-reported fraction from 0 to 1, shown as a whole percent.
 
 | Card | Field | What it means |
 | --- | --- | --- |
-| CPU load | `load` | CPU busy share over about one second on Linux. When sampling is unavailable, the one-minute load average divided by CPU count, capped at 1. The Hub does not store which of the two it received. |
-| RAM unavailable | `memory_pressure` | `1 - MemAvailable / MemTotal`: the share of RAM not available to new work. It is not process memory use. |
+| CPU utilization | `load` | CPU busy share over about one second on Linux. When sampling is unavailable, the one-minute load average divided by CPU count, capped at 1. The Hub does not store which of the two it received. |
+| RAM unavailable to allocate | `memory_pressure` | `1 - MemAvailable / MemTotal`: the share of RAM not available to allocate. It is not process memory use. |
 | Swap in use (RAM card note) | `swap_pressure` | Share of swap in use. |
 | Disk | none | No node reports disk space to the Hub, so the card always reads Unavailable. |
 | Diagnostics | `observed_at`, `ttl_seconds`, `status` | Snapshot state, age, the report's own TTL and the node's status word. |
 
-The card names say "load" and "unavailable" on purpose. A load average and a
-memory-pressure fraction are not usage figures, and the panel does not label them
-as usage. The Hub's own disk sampler measures the Hub host, not a node, so it is
-not shown here.
+The CPU card uses the name the Capacity page already gives the same `load`
+value, "CPU utilization", so one measurement never appears under two names. Its
+note states the load-average fallback. The RAM card prints the figure as "63%
+unavailable", and a missing reading prints "No reading" instead of a percentage.
+A load average and a memory-pressure fraction are not usage figures, and the
+panel does not label them as usage. The Hub's own disk sampler measures the Hub
+host, not a node, so it is not shown here.
 
 ## Time reference and states
 
@@ -35,7 +41,10 @@ Age is the Hub clock at read time minus the node-reported `observed_at`.
 - **Unknown**: no row, an unreadable or timezone-free timestamp, a timestamp more
   than 300 seconds ahead of the Hub, or a TTL outside 1 to 86400 seconds.
 
-A stale or unknown machine never shows 0% or a healthy value. Inside a fresh
+A stale or unknown machine never shows 0% or a healthy value. On the Capacity
+page the panel also follows the page's own verdict: a machine the page marks
+stale or offline has its snapshot withheld even when the report's TTL has not
+run out, and a machine with no telemetry record reads unknown. Inside a fresh
 snapshot, a field the node did not send reads "not reported", and a value that is
 not a number from 0 to 1 (a boolean, NaN, a string, out of range) reads "invalid
 value ignored". A reported 0 is shown as 0%.
@@ -57,9 +66,11 @@ claims, seats, credential state, Center URL or any host path.
 
 ## Integration
 
-The module has no page hooks of its own. A page supplies the node IDs it shows,
-calls `load_resources(conn, node_ids, now=...)` on its read connection, and
-renders `render_panel(resources.get(node_id))` per machine. `summarize` and
-`render_summary` give the fresh, stale and unknown counts for exactly the machines
-shown, and `PANEL_CSS` carries the styles. The panel uses the existing Deck theme
-variables.
+`fleet_deck_pages_http.build_view` calls `load_resources` once with the configured
+station IDs, so a request reads one bounded set of rows. The result rides on
+`DeckView.machine_resources`. `None` there means the page never loaded readings and
+the panel is omitted. A loaded mapping that lacks a node means that node has no
+snapshot, which reads as unknown. `fleet_admin_pages.render_capacity` aligns each
+reading with the page's status through `reconcile`, renders `render_panel` per
+machine and the `summarize`/`render_summary` counts for the machines shown, and
+`PANEL_CSS` carries the styles. The panel uses the existing Deck theme variables.

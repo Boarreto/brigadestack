@@ -23,6 +23,7 @@ from brigade.fleet_deck_brands import (
 
 from .fleet_center_links import validate_center_url
 from .fleet_event_freshness import observation_state
+from .fleet_machine_resources import MachineResources
 from .fleet_t3_unknown import t3_session_gaps, unused_label
 from . import fleet_deck_shell, ui_theme, fleet_live_routing
 from .fleet_deck_empty_copy import COPY
@@ -485,6 +486,8 @@ class DeckView:
     octopool_observation: OctopoolObservation | Mapping[str, object] | None = None
     session_breakdown: Mapping[str, tuple[tuple[str, int, int, int], ...]] = field(default_factory=dict)
     machine_pressure: Mapping[str, tuple[float | None, float | None]] = field(default_factory=dict)
+    # None means the page never loaded readings. A loaded mapping lacks a node when it has no snapshot.
+    machine_resources: Mapping[str, MachineResources] | None = None
 
 
 def resolve_config_path(flag_value: str | Path | None, environ: Mapping[str, str]) -> Path | None:

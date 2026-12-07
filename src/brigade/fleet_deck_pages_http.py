@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 
 from . import fleet_command_deck, fleet_hub as _hub, fleet_hub_routing, fleet_hub_sessions
-from . import fleet_hub_placement, fleet_hub_policy, fleet_policy, fleet_t3_health
+from . import fleet_hub_placement, fleet_hub_policy, fleet_machine_resources, fleet_policy, fleet_t3_health
 from .fleet_hub import FleetHubError
 
 CAPACITY_TABS = {
@@ -130,6 +130,7 @@ def build_view(
         view,
         session_breakdown=breakdown,
         machine_pressure=machine_pressure,
+        machine_resources=fleet_machine_resources.load_resources(conn, station_ids, now=now),
     )
     return view, live_runs, interactive_sessions
 

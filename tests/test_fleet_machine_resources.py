@@ -71,7 +71,7 @@ def test_a_real_zero_is_shown_as_zero_but_a_missing_value_is_not():
     zero = classify(cpu=0.0, memory=0.0, swap=0.0)
     html = resources.render_panel(zero)
     assert zero.state == FRESH and zero.cpu == 0.0
-    assert html.count("<b>0%</b>") == 2
+    assert html.count("<b>0%</b>") == 1 and html.count("<b>0% unavailable</b>") == 1
 
     missing = classify(cpu=None, memory=None, swap=None)
     html = resources.render_panel(missing)
@@ -81,7 +81,7 @@ def test_a_real_zero_is_shown_as_zero_but_a_missing_value_is_not():
         "swap": "not reported",
     }
     assert "0%" not in html
-    assert html.count("<b>Unknown</b>") == 2  # CPU and RAM
+    assert html.count("<b>No reading</b>") == 2  # CPU and RAM, never 0%
 
 
 def test_ttl_boundary_and_stale_withholds_numbers():
@@ -150,7 +150,7 @@ def test_disk_card_is_always_unavailable_even_with_full_telemetry():
 
 def test_labels_do_not_call_pressure_or_load_usage():
     html = resources.render_panel(classify())
-    assert "CPU load" in html and "RAM unavailable" in html
+    assert "CPU utilization" in html and "RAM unavailable to allocate" in html and "63%" not in html
     assert "not process use" in html
     assert "CPU usage" not in html and "RAM usage" not in html and "Memory used" not in html
     assert "Swap in use 10%" in html
@@ -158,7 +158,7 @@ def test_labels_do_not_call_pressure_or_load_usage():
 
 def test_missing_row_renders_unknown_everywhere():
     html = resources.render_panel(None)
-    assert html.count("<b>Unknown</b>") == 3  # CPU, RAM, diagnostics
+    assert html.count("<b>No reading</b>") == 2 and html.count("<b>Unknown</b>") == 1  # CPU, RAM, diagnostics
     assert "no telemetry snapshot" in html
     assert "<progress" not in html
 
@@ -272,7 +272,7 @@ def test_panel_is_complete_for_a_busy_fresh_node():
     html = resources.render_panel(classify(status="busy", cpu=0.97, memory=0.88, swap=0.4))
     for expected in (
         "97%",
-        "88%",
+        "88% unavailable",
         "Swap in use 40%",
         "Node status: busy",
         "Observed 10s ago, TTL 120s",
@@ -283,3 +283,31 @@ def test_panel_is_complete_for_a_busy_fresh_node():
     assert html.count("<progress") == 2
     # The static source line is boilerplate: the Capacity search must not index it.
     assert 'class="resource-source" data-search-exclude' in html
+
+
+def test_ram_percentage_says_unavailable_and_an_absent_reading_says_no_reading():
+    shown = resources.render_panel(classify(memory=0.63))
+    assert "<b>63% unavailable</b>" in shown and "not available to allocate" in shown
+    missing = resources.render_panel(classify(memory=None))
+    ram = missing.split('data-metric="memory"')[1].split("</div>")[0]
+    assert "<b>No reading</b>" in ram and "not reported" in ram and "%" not in ram.split("<small>")[0]
+
+
+@pytest.mark.parametrize("status", ["offline", "stale"])
+def test_reconcile_withholds_a_fresh_snapshot_the_capacity_page_calls_not_current(status):
+    fresh = classify()
+    held = resources.reconcile(fresh, status=status, has_machine=True)
+    assert held.state == STALE and held.cpu is held.memory is held.swap is None
+    assert held.age_seconds == fresh.age_seconds and held.ttl_seconds == fresh.ttl_seconds
+    html = resources.render_panel(held)
+    assert "25%" not in html and "50%" not in html and f"Capacity status is {status}." in html
+
+
+def test_reconcile_keeps_current_stale_and_unknown_snapshots_and_missing_machines():
+    fresh, stale = classify(), classify(observed_at=stamp(999))
+    assert resources.reconcile(fresh, status="working", has_machine=True) is fresh
+    assert resources.reconcile(fresh, status="idle", has_machine=True) is fresh
+    assert resources.reconcile(stale, status="stale", has_machine=True) is stale
+    none = resources.reconcile(fresh, status="working", has_machine=False)
+    assert none.state == UNKNOWN and none.cpu is None and "no telemetry record" in none.reason
+    assert resources.reconcile(None, status="idle", has_machine=True).state == UNKNOWN
