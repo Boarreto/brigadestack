@@ -57,7 +57,7 @@ fields on `brigadestack` and on `brigade-cli`:
 | PyPI publisher field | Value |
 | --- | --- |
 | Owner | `escoffier-labs` |
-| Repository name | `brigade` |
+| Repository name | `brigadestack` |
 | Workflow name | `publish.yml` |
 | Environment name | `pypi` |
 

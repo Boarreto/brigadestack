@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.escoffier-labs/brigade-skills",
   "title": "BrigadeStack Skills",
-  "description": "BrigadeStack skills: read-only access to a local reviewed SKILL.md registry with search, read, lint, and compatibility.",
+  "description": "BrigadeStack skills: read-only local SKILL.md registry with search, read, lint, and compatibility.",
   "version": "0.36.1",
   "websiteUrl": "https://brigadestack.com",
   "repository": {
