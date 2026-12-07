@@ -148,8 +148,9 @@ def test_read_only_view_never_looks_up_hidden_machine(board_db, monkeypatch):
     assert "1 quiet among machines shown</p>" in read_only_page
 
 
-def test_equal_time_is_recent_and_any_future_receipt_is_unknown(board_db, monkeypatch):
-    with closing(fleet_hub.open_db(board_db)) as conn:
+def test_equal_time_is_recent_and_any_future_receipt_is_unknown(tmp_path, monkeypatch):
+    board_db = tmp_path / "boundary.db"
+    with closing(fleet_hub.init_db(board_db)) as conn:
         seed_event(conn, monkeypatch, "node-now", NOW.isoformat())
         seed_event(conn, monkeypatch, "node-future", (NOW + timedelta(microseconds=1)).isoformat())
 
