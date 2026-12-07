@@ -17,7 +17,7 @@ import math
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, NamedTuple
 
 from . import fleet_hub_policy
 from .fleet_hub import FleetHubError, FleetHubForbidden
@@ -199,25 +199,64 @@ def sessions_unknown_reason(health: tuple[set[str], set[str]] | None, node_id: s
     return None
 
 
+class ObserverReport(NamedTuple):
+    """One node's T3 observer evidence for the Deck: the last success stamp, trust, and memory reading."""
+
+    last_success_at: str | None
+    unknown_reason: str | None  # Why its session count is not trusted, or None when the observer is current.
+    memory: float | None  # Only for a current observer, so a reading never outlives the count beside it.
+
+
 def observer_reports(
     conn: sqlite3.Connection, node_ids: Iterable[str], now: datetime | None = None, ttl: int = STALE_AFTER_SECONDS
-) -> dict[str, tuple[str | None, str | None]]:
-    """Pure read: node id to (last observer success stamp, unknown reason) for the Deck's session counts.
+) -> dict[str, ObserverReport]:
+    """Pure read: observer evidence for exactly ``node_ids``, from one query on the caller's snapshot.
 
-    The reason is ``sessions_unknown_reason`` over the same ``classify_nodes`` read placement uses, so the
-    Deck and placement can never disagree on whether a node's count is trusted. The stamp is the stored
-    last success, or None for a node that never succeeded. Never writes.
+    Trust uses the ``classify_nodes`` freshness rule and the ``sessions_unknown_reason`` mapping, so the
+    Deck and placement agree on whether a count is trusted. Reads only the named rows, never the whole
+    table. An unreadable table leaves every node ``sessions-unknown``. Never writes.
     """
     moment = now or _now()
-    health = classify_nodes(conn, moment, ttl)
-    stamps: dict[str, str] = {}
-    try:
-        for node_id, last_success in conn.execute("SELECT node_id, last_success_at FROM fleet_t3_observations"):
-            if isinstance(last_success, str):
-                stamps[str(node_id)] = last_success
-    except sqlite3.Error:
-        pass
-    return {node: (stamps.get(node), sessions_unknown_reason(health, node)) for node in node_ids}
+    nodes = sorted(set(node_ids))
+    rows: dict[str, tuple[Any, Any]] = {}
+    readable = True
+    if nodes:
+        marks = ",".join("?" * len(nodes))
+        for columns in ("node_id, last_success_at, memory_used", "node_id, last_success_at, NULL"):
+            try:
+                rows = {
+                    str(node): (success, memory)
+                    for node, success, memory in conn.execute(
+                        f"SELECT {columns} FROM fleet_t3_observations WHERE node_id IN ({marks})", nodes
+                    )
+                }
+                break
+            except sqlite3.OperationalError as exc:
+                if "no such table" in str(exc):
+                    break  # No node ever reported.
+                if "no such column" in str(exc):
+                    continue  # A table from before memory reporting.
+                readable = False
+                break
+            except sqlite3.Error:
+                readable = False
+                break
+    reports: dict[str, ObserverReport] = {}
+    for node in nodes:
+        if not readable:
+            reports[node] = ObserverReport(None, SESSIONS_UNKNOWN, None)
+            continue
+        if node not in rows:
+            reports[node] = ObserverReport(None, T3_HEALTH_MISSING, None)
+            continue
+        success, memory = rows[node]
+        stamp = success if isinstance(success, str) else None
+        if not _is_fresh(success, moment, ttl):
+            reports[node] = ObserverReport(stamp, SESSIONS_UNKNOWN, None)
+            continue
+        reading = float(memory) if type(memory) in (int, float) and math.isfinite(float(memory)) else None
+        reports[node] = ObserverReport(stamp, None, reading if reading is not None and 0.0 <= reading <= 1.0 else None)
+    return reports
 
 
 def memory_by_node(

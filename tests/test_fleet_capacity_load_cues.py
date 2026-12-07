@@ -18,7 +18,15 @@ from brigade import fleet_deck_pages_http as http
 from brigade import fleet_hub, fleet_hub_policy, fleet_hub_sessions
 from brigade.fleet_t3_unknown import T3_UNKNOWN_LABELS
 from tests.test_fleet_dashboard import _bearer, _request
-from tests.test_fleet_routing import NODE_CLOUD, NODE_LINUX, NODE_LINUX_2, _document, _observe, _t3_health
+from tests.test_fleet_routing import (
+    NODE_CLOUD,
+    NODE_LINUX,
+    NODE_LINUX_2,
+    NODE_WINDOWS,
+    _document,
+    _observe,
+    _t3_health,
+)
 from tests.test_fleet_deck_overview import NODE_A, NODE_B, NODE_C, NOW, _machine, _plane, _station, _stamp, _view
 
 NODE_IDLE = "44444444-4444-4444-8444-444444444444"
@@ -80,11 +88,11 @@ def test_overview_and_capacity_report_the_same_cpu_and_placement_load():
     capacity = _capacity(NODE_A)
 
     # Overview: its existing busy reason names the placement signal. CPU 42% is below the busy threshold.
-    assert "Busy because: placement session load 110%" in home and "CPU 42%" not in home
+    assert "Busy because: placement session load 110%" in home and "reported CPU load 42%" not in home
     # Capacity: separate named signals on both the list row and the selected machine.
     for page_text in (_row(capacity, "linux-a"), capacity):
-        assert "CPU utilization: 42%" in page_text or "CPU utilization</dt><dd>42%" in page_text
-    assert "Placement session load</dt><dd>110% of configured slots (at or over capacity)</dd>" in capacity
+        assert "Reported CPU load: 42%" in page_text or "Reported CPU load</dt><dd>42%" in page_text
+    assert "Placement session load</dt><dd>110% of policy concurrency 10 (at or over)</dd>" in capacity
     assert "Agent sessions</dt><dd>18</dd>" in capacity
     assert "Managed runs</dt><dd>0 of 10 configured slots</dd>" in capacity
     assert "Configured slots</dt><dd>10</dd>" in capacity
@@ -95,7 +103,7 @@ def test_configured_slots_no_longer_render_a_full_idle_bar():
     capacity = _capacity(NODE_A)
     assert "capacity-bar" not in capacity and 'aria-label="Configured slots"' not in capacity
     bars = _bars(capacity, "linux-a")
-    assert 'value="42" max="100" aria-label="CPU utilization 42%"' in bars[0]
+    assert 'value="42" max="100" aria-label="Reported CPU load 42%"' in bars[0]
     # 110% saturates the track but says so in text, in the label and with the warning class.
     assert 'class="load-bar load-bar--high" value="100" max="100" aria-label="Placement session load 110%"' in bars[1]
     assert 'value="0" max="10" aria-label="Managed runs"' in bars[2]
@@ -105,22 +113,22 @@ def test_configured_slots_no_longer_render_a_full_idle_bar():
 def test_stale_telemetry_is_unknown_not_a_last_known_reading():
     capacity = _capacity(NODE_B)
     row = _row(capacity, "linux-stale")
-    assert "CPU utilization: not current (stale telemetry)" in re.sub(r"\s*\|\s*", "", row)
+    assert "Reported CPU load: not current (stale telemetry)" in re.sub(r"\s*\|\s*", "", row)
     assert "91%" not in capacity and "95%" not in capacity
-    assert "CPU utilization</dt><dd>not current (stale telemetry)</dd>" in capacity
+    assert "Reported CPU load</dt><dd>not current (stale telemetry)</dd>" in capacity
     assert "Placement session load</dt><dd>not current (stale telemetry)</dd>" in capacity
     assert _bars(capacity, "linux-stale") == ['<progress value="0" max="8" aria-label="Managed runs">']
 
 
 def test_unknown_readings_stay_unknown_and_idle_machine_shows_real_low_load():
     unknown = _capacity(NODE_C)
-    assert "CPU utilization</dt><dd>unknown</dd>" in unknown
+    assert "Reported CPU load</dt><dd>unknown</dd>" in unknown
     assert "Placement session load</dt><dd>unknown (no session count)</dd>" in unknown
     assert len(_bars(unknown, "linux-unknown")) == 1  # Managed runs only: nothing measured, nothing drawn.
 
     idle = _capacity(NODE_IDLE)
-    assert "CPU utilization</dt><dd>3%</dd>" in idle
-    assert "Placement session load</dt><dd>0% of configured slots</dd>" in idle
+    assert "Reported CPU load</dt><dd>3%</dd>" in idle
+    assert "Placement session load</dt><dd>0% of policy concurrency 10</dd>" in idle
     assert "load-bar--high" not in _row(idle, "linux-idle") and "<dt>Load</dt>" not in idle
 
 
@@ -171,10 +179,10 @@ def seeded_hub(tmp_path):
     yield from serve_seeded_hub(tmp_path)
 
 
-def serve_seeded_hub(tmp_path):
+def serve_seeded_hub(tmp_path, *, deck_slots: int = 10, weight: float = 0.5):
     """A disposable Hub with the paired-read fixture seeded through its own write paths."""
     stations = [
-        {"node_id": NODE_LINUX, "name": "linux-a", "capacity": 10},
+        {"node_id": NODE_LINUX, "name": "linux-a", "capacity": deck_slots},
         {"node_id": NODE_LINUX_2, "name": "linux-stale", "capacity": 8},
         {"node_id": NODE_NO_MACHINE, "name": "linux-unknown", "capacity": 4},
         {"node_id": NODE_CLOUD, "name": "linux-idle", "capacity": 6},
@@ -189,7 +197,7 @@ def serve_seeded_hub(tmp_path):
     try:
         with closing(fleet_hub.open_db(db)) as conn:
             document = _document()
-            document["routing"]["agent_session_weight"] = 0.5
+            document["routing"]["agent_session_weight"] = weight
             machines = document["machines"]
             machines["worker-linux-1"]["concurrency"] = 10
             machines["worker-linux-2"]["concurrency"] = 8
@@ -260,17 +268,19 @@ def test_paired_overview_and_capacity_gets_agree_on_the_seeded_machine(seeded_hu
     assert reason in _overview_row(overview_page, "linux-a")
     assert reason in re.sub(r"\s+", " ", _row(capacity, "linux-a"))
     assert _detail(selected, "Busy reason", NODE_LINUX) == "placement session load 110%"
-    assert _detail(selected, "CPU utilization", NODE_LINUX) == "42%"
-    assert _detail(selected, "Placement session load", NODE_LINUX) == "110% of configured slots (at or over capacity)"
+    assert _detail(selected, "Reported CPU load", NODE_LINUX) == "42%"
+    assert _detail(selected, "Placement session load", NODE_LINUX) == "110% of policy concurrency 10 (at or over)"
     assert _detail(selected, "Agent sessions", NODE_LINUX) == "18"
     assert _detail(selected, "Managed runs", NODE_LINUX) == "0 of 10 configured slots"
     assert _detail(selected, "Configured slots", NODE_LINUX) == "10"
-    assert "CPU 42%" not in overview_page  # Below the busy threshold: the Overview does not call it a cause.
+    assert (
+        "reported CPU load 42%" not in overview_page
+    )  # Below the busy threshold: the Overview does not call it a cause.
 
     # Green and amber cues: blue CPU bar at 42, amber placement bar pinned at 100 with its true value in the label,
     # an honest 0/10 managed bar, and no bar drawn from configured slots.
     bars = _bars(capacity, "linux-a")
-    assert 'value="42" max="100" aria-label="CPU utilization 42%"' in bars[0]
+    assert 'value="42" max="100" aria-label="Reported CPU load 42%"' in bars[0]
     assert 'class="load-bar load-bar--high" value="100" max="100" aria-label="Placement session load 110%"' in bars[1]
     assert 'value="0" max="10" aria-label="Managed runs"' in bars[2]
     assert "capacity-bar" not in capacity
@@ -282,18 +292,18 @@ def test_paired_gets_report_stale_unknown_and_idle_machines(seeded_hub):
     capacity = _get(hub, "/deck/capacity")
 
     stale = _get(hub, f"/deck/capacity?selected={NODE_LINUX_2}")
-    assert _detail(stale, "CPU utilization", NODE_LINUX_2) == "not current (stale telemetry)"
+    assert _detail(stale, "Reported CPU load", NODE_LINUX_2) == "not current (stale telemetry)"
     assert "91%" not in stale and "Busy because" not in _overview_row(overview_page, "linux-stale")
     assert _bars(capacity, "linux-stale") == ['<progress value="0" max="8" aria-label="Managed runs">']
 
     unknown = _get(hub, f"/deck/capacity?selected={NODE_NO_MACHINE}")
-    assert _detail(unknown, "CPU utilization", NODE_NO_MACHINE) == "unknown (no telemetry)"
+    assert _detail(unknown, "Reported CPU load", NODE_NO_MACHINE) == "unknown (no telemetry)"
     assert _detail(unknown, "Placement session load", NODE_NO_MACHINE) == "unknown (no telemetry)"
     assert len(_bars(capacity, "linux-unknown")) == 1
 
     idle = _get(hub, f"/deck/capacity?selected={NODE_CLOUD}")
-    assert _detail(idle, "CPU utilization", NODE_CLOUD) == "3%"
-    assert _detail(idle, "Placement session load", NODE_CLOUD) == "0% of configured slots"
+    assert _detail(idle, "Reported CPU load", NODE_CLOUD) == "3%"
+    assert _detail(idle, "Placement session load", NODE_CLOUD) == "0% of policy concurrency 6"
     assert _detail(idle, "Busy reason", NODE_CLOUD) is None
     assert "Busy because" not in _overview_row(overview_page, "linux-idle")
     assert "load-bar--high" not in _row(capacity, "linux-idle")
@@ -310,3 +320,113 @@ def test_session_count_from_a_stale_observer_is_guarded_with_its_source(seeded_h
     row = _overview_row(_get(hub, "/deck"), "linux-observer")
     assert "Agent sessions unknown" in row and stamp in row
     assert "Agent sessions 3" not in row
+
+
+def test_placement_denominator_is_policy_concurrency_not_deck_slots(tmp_path):
+    # Policy concurrency 10 against 20 Deck slots: 110% is of 10, and the Deck's 20 is named apart.
+    for hub, _ in serve_seeded_hub(tmp_path, deck_slots=20):
+        selected = _get(hub, f"/deck/capacity?selected={NODE_LINUX}")
+        home = _get(hub, "/deck")
+        assert _detail(selected, "Policy concurrency", NODE_LINUX) == "10"
+        assert _detail(selected, "Configured slots", NODE_LINUX) == "20"
+        assert _detail(selected, "Managed runs", NODE_LINUX) == "0 of 20 configured slots"
+        assert _detail(selected, "Placement session load", NODE_LINUX) == "110% of policy concurrency 10 (at or over)"
+        assert "20 configured Deck slots" in _overview_row(home, "linux-a")
+        assert "Busy because: placement session load 110%" in _overview_row(home, "linux-a")
+
+
+def test_valid_finite_huge_session_weight_renders_with_bounded_text(tmp_path):
+    for hub, _ in serve_seeded_hub(tmp_path, weight=1.7e308):
+        capacity = _get(hub, "/deck/capacity")
+        selected = _get(hub, f"/deck/capacity?selected={NODE_LINUX}")
+        home = _get(hub, "/deck")
+        assert (
+            _detail(selected, "Placement session load", NODE_LINUX) == "&gt;999% of policy concurrency 10 (at or over)"
+        )
+        assert (
+            'class="load-bar load-bar--high" value="100" max="100" aria-label="Placement session load &gt;999%"'
+            in (_bars(capacity, "linux-a")[1])
+        )
+        assert "Busy because: placement session load &gt;999%" in _overview_row(home, "linux-a")
+        assert "e+" not in capacity and not re.search(r"\d{12,}", _overview_row(home, "linux-a"))
+
+
+def test_busy_cue_ignores_an_untrusted_session_count_but_keeps_independent_load():
+    stamp = "2026-10-18T11:00:00+00:00"
+    base = replace(_fixture(), session_observers={NODE_A: (stamp, "sessions-unknown")})
+    plane = base.control_plane
+    hot = replace(plane.machines[0], load="0.96")
+    # High reported CPU load alone, with only an untrusted session count as "work": calm, but still shown.
+    quiet = replace(base, control_plane=replace(plane, machines=(hot, *plane.machines[1:])), machine_pressure={})
+    assert "Busy because" not in pages.render_overview_machines(quiet, NOW)
+    assert "reported CPU load 96%" in pages.render_overview_machines(quiet, NOW)
+    # The same count with a trusted observer is work.
+    trusted = replace(quiet, session_observers={NODE_A: (stamp, None)})
+    assert "Busy because: reported CPU load 96%" in pages.render_overview_machines(trusted, NOW)
+    # A node that reports itself busy stays busy whatever the count's trust.
+    busy_node = replace(hot, state="busy")
+    node = replace(quiet, control_plane=replace(plane, machines=(busy_node, *plane.machines[1:])))
+    assert "Busy because: reported CPU load 96%, node reports busy" in pages.render_overview_machines(node, NOW)
+
+
+def _station_config(*nodes: str) -> http.fleet_command_deck.DeckConfig:
+    return http.fleet_command_deck.DeckConfig(
+        stations=tuple(http.fleet_command_deck.StationConfig(node, node[:4], 5) for node in nodes)
+    )
+
+
+def test_session_counts_trust_and_pressure_come_from_one_scoped_snapshot(tmp_path, monkeypatch):
+    from brigade import fleet_t3_health
+
+    seen: dict[str, object] = {}
+    real_observers = fleet_t3_health.observer_reports
+    real_standalone = fleet_hub_sessions.count_standalone_by_node
+    real_breakdown = fleet_hub_sessions.live_breakdown_by_node
+
+    def breakdown(conn, **kwargs):
+        seen["breakdown_nodes"] = kwargs.get("node_ids")
+        return real_breakdown(conn, **kwargs)
+
+    def observers(conn, node_ids, *args, **kwargs):
+        seen["observer_nodes"] = frozenset(node_ids)
+        return real_observers(conn, node_ids, *args, **kwargs)
+
+    def standalone(conn, **kwargs):
+        seen["standalone_nodes"] = kwargs.get("node_ids")
+        result = real_standalone(conn, **kwargs)
+        # A writer commits between the reads: the observer recovers and five more reports arrive.
+        with closing(fleet_hub.open_db(db)) as writer:
+            _t3_health(writer, NODE_OBSERVER_STALE, 0)
+            for index in range(5):
+                _session(writer, NODE_OBSERVER_STALE, f"late-{index}", "claude")
+        return result
+
+    monkeypatch.setattr(fleet_hub_sessions, "live_breakdown_by_node", breakdown)
+    monkeypatch.setattr(fleet_t3_health, "observer_reports", observers)
+    for hub, stamp in serve_seeded_hub(tmp_path):
+        db = hub[2]
+        with closing(fleet_hub.open_db(db)) as conn:
+            _session(conn, NODE_WINDOWS, "not-visible", "claude")  # A node the Deck does not configure.
+            monkeypatch.setattr(fleet_hub_sessions, "count_standalone_by_node", standalone)
+            config = _station_config(NODE_LINUX, NODE_OBSERVER_STALE)
+            view, _, _ = http.build_view(conn, config, datetime.now(timezone.utc))
+            monkeypatch.setattr(fleet_hub_sessions, "count_standalone_by_node", real_standalone)
+
+            visible = frozenset({NODE_LINUX, NODE_OBSERVER_STALE})
+            assert seen["breakdown_nodes"] == seen["standalone_nodes"] == visible
+            assert seen["observer_nodes"] == visible
+            assert set(view.session_breakdown) <= visible and set(view.machine_pressure) <= visible
+            assert set(view.session_observers) == visible
+            # The count, its trust and the pressure all describe the snapshot taken before the writer ran.
+            observer = view.session_observers[NODE_OBSERVER_STALE]
+            assert observer == (stamp, "sessions-unknown")
+            assert view.machine_pressure[NODE_OBSERVER_STALE][1] is None
+            station = next(s for s in view.stations if s.station.node_id == NODE_OBSERVER_STALE)
+            assert station.sessions == 3
+
+            # The next read sees the writer's commit, consistently: trusted, counted and loaded.
+            later, _, _ = http.build_view(conn, config, datetime.now(timezone.utc))
+            assert later.session_observers[NODE_OBSERVER_STALE][1] is None
+            station = next(s for s in later.stations if s.station.node_id == NODE_OBSERVER_STALE)
+            assert station.sessions == 8
+            assert later.machine_pressure[NODE_OBSERVER_STALE][1] == pytest.approx(8 * 0.5 / 5)
