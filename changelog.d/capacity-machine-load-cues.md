@@ -1,0 +1,2 @@
+- Fleet Hub Capacity Machines separates CPU utilization, placement session load (which can pass 100% of configured slots), agent sessions and managed runs, and drops the always-full green bar that made configured slots look like usage.
+- Stale or offline machines show "not current" for CPU and placement load instead of their last reading, and a load with no measurement draws no bar.
