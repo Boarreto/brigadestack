@@ -164,7 +164,8 @@ def test_latest_receipt_can_belong_to_lower_sequence(board_db, monkeypatch):
         seed_event(conn, monkeypatch, "node-late", 10)
         assert conn.execute("SELECT sequence FROM fleet_latest_status WHERE node_id = 'node-late'").fetchone() == (2,)
 
-    page = render_board(board_db, monkeypatch)
+    # The highest-sequence run is stale, so include it in the board explicitly.
+    page = render_board(board_db, monkeypatch, query="all=1")
     assert "recent Brigade events (last event 10m 00s ago)" in card(page, "node-late")
 
 
