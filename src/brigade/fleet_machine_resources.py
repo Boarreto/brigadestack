@@ -18,6 +18,9 @@ Meaning of each reading (all are node-reported fractions in 0 to 1):
 * Swap ``swap_pressure``: share of swap in use.
 * Disk: no node reports disk space to the Hub, so the card is always unavailable.
 
+``DeckView.machine_resources`` is None when a page never loaded readings (the panel is
+omitted), and a loaded mapping lacks a node when that node has no snapshot (unknown).
+
 Time reference: a snapshot's age is the Hub's clock at read time minus the
 node-reported ``observed_at``. A snapshot is fresh while its age is under its own
 ``ttl_seconds``. Stale and unknown snapshots withhold their numbers instead of

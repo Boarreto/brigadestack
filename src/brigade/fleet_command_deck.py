@@ -488,7 +488,6 @@ class DeckView:
     machine_pressure: Mapping[str, tuple[float | None, float | None]] = field(default_factory=dict)
     # node id -> (T3 observer last success stamp, reason its session count is not trusted or None).
     session_observers: Mapping[str, tuple[str | None, str | None]] = field(default_factory=dict)
-    # None means the page never loaded readings. A loaded mapping lacks a node when it has no snapshot.
     machine_resources: Mapping[str, MachineResources] | None = None
 
 
