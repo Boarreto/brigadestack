@@ -1528,6 +1528,7 @@ def _run_verify_commands(
                     snapshot_timeout=graph_capture_timeout,
                     defer_sync=True,
                     digest_shortcut=True,
+                    tree_shortcut=True,
                 )
         except KeyboardInterrupt:
             canceled = True

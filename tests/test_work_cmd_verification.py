@@ -2069,12 +2069,23 @@ def test_work_verify_graphtrail_delta_missing_binary_fails_open(tmp_path, capsys
     assert not (Path(receipt["path"]) / "graph-delta.json").exists()
 
 
-def test_work_verify_unchanged_tree_skips_graph_after_capture(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("change_exclude", [False, True])
+def test_work_verify_unchanged_tree_checks_graph_ignore_policy(tmp_path, capsys, monkeypatch, change_exclude):
     _init_git_repo_with_head(tmp_path)
+    (tmp_path / "module.py").write_text("def removed_by_ignore(): pass\n")
+    subprocess.run(["git", "add", "module.py"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "track module"],
+        cwd=tmp_path,
+        check=True,
+    )
     _seed_code_graph_db(tmp_path)
     monkeypatch.setenv("BRIGADE_CODE_GRAPH_BIN", str(_write_fake_graphtrail(tmp_path)))
 
-    assert work_cmd.verify_run(target=tmp_path, commands=[[sys.executable, "-V"]], json_output=True) == 0
+    check = [sys.executable, "-V"]
+    if change_exclude:
+        check = [sys.executable, "-c", "from pathlib import Path; Path('.git/info/exclude').write_text('module.py\\n')"]
+    assert work_cmd.verify_run(target=tmp_path, commands=[check], json_output=True) == 0
     receipt = json.loads(capsys.readouterr().out)
     delta = receipt["code_graph_delta"]
     path = Path(delta["sidecar_path"])
@@ -2082,6 +2093,11 @@ def test_work_verify_unchanged_tree_skips_graph_after_capture(tmp_path, capsys, 
 
     assert receipt["tree_fingerprint"] == receipt["tree_fingerprint_after"]
     assert delta["status"] == "ok"
+    if change_exclude:
+        assert delta.get("delta_source") != "tree_unchanged"
+        assert sidecar["commands"]["after_sync"]["returncode"] == 0
+        assert sidecar["commands"]["diff"]["returncode"] == 0
+        return
     assert delta["delta_source"] == sidecar["delta_source"] == "tree_unchanged"
     assert delta["raw_counts"]["changed_nodes"] == 0
     assert sidecar["commands"]["before_sync"]["returncode"] == 0
@@ -2622,7 +2638,7 @@ def test_work_verify_graphtrail_delta_invalid_config_timeout_returns_2_without_o
 
 
 @pytest.mark.parametrize("usable_index", [False, True])
-def test_work_verify_graphtrail_delta_post_sync_timeout_after_successful_pre_sync(
+def test_work_verify_graph_delta_post_sync_timeout_after_successful_pre_sync(
     tmp_path, capsys, monkeypatch, usable_index
 ):
     if usable_index:
