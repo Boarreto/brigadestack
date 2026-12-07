@@ -1,0 +1,1 @@
+- Add a Fleet Hub machine resource panel module with CPU load, RAM unavailable, disk and diagnostics cards built from the existing node telemetry snapshot. Stale and unknown machines show no numbers, and disk reads Unavailable because no node reports it. The Capacity page does not render the panel yet.

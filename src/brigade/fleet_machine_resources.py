@@ -1,0 +1,281 @@
+"""CPU, RAM, disk and diagnostics cards for one Fleet Hub machine.
+
+The cards read only the telemetry snapshot a node already publishes to the Hub
+(``fleet_machine_telemetry``): ``load``, ``memory_pressure``, ``swap_pressure``,
+``observed_at``, ``ttl_seconds`` and ``status``. Nothing here runs a command on a
+host, adds a permission, or changes what a node reports.
+
+Meaning of each reading (all are node-reported fractions in 0 to 1):
+
+* CPU ``load``: CPU busy share over about one second on Linux, or one-minute
+  load average divided by CPU count (capped at 1) when sampling is unavailable.
+  The Hub does not store which of the two it received, so the card says "load".
+* RAM ``memory_pressure``: ``1 - MemAvailable / MemTotal``, the share of RAM not
+  available to new work. It is not process memory use.
+* Swap ``swap_pressure``: share of swap in use.
+* Disk: no node reports disk space to the Hub, so the card is always unavailable.
+
+Time reference: a snapshot's age is the Hub's clock at read time minus the
+node-reported ``observed_at``. A snapshot is fresh while its age is under its own
+``ttl_seconds``. Stale and unknown snapshots withhold their numbers instead of
+showing them, so a missing or old reading can never read as zero or healthy.
+Placement may apply a stricter policy TTL than the report's own, so a fresh card
+is not proof that placement still trusts the machine.
+"""
+
+from __future__ import annotations
+
+import html
+import json
+import math
+import sqlite3
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from .fleet_event_freshness import CLOCK_SKEW_SECONDS, parse_observation_time
+
+FRESH = "fresh"
+STALE = "stale"
+UNKNOWN = "unknown"
+MAX_NODES = 200
+MAX_TTL_SECONDS = 86400
+# Mirrors the telemetry status enum the Hub accepts; anything else is not echoed.
+KNOWN_STATUSES = ("available", "busy", "draining", "unavailable", "unknown")
+_METRICS = (("cpu", "CPU load"), ("memory", "RAM unavailable"), ("swap", "Swap in use"))
+_ABSENT = "not reported"
+_INVALID = "invalid value ignored"
+
+
+@dataclass(frozen=True)
+class MachineResources:
+    """One machine's classified snapshot. Numbers are None unless the snapshot is fresh."""
+
+    state: str
+    reason: str = ""
+    age_seconds: float | None = None
+    ttl_seconds: int | None = None
+    status: str = UNKNOWN
+    cpu: float | None = None
+    memory: float | None = None
+    swap: float | None = None
+    # Per-metric problem for a fresh snapshot: "not reported" or "invalid value ignored".
+    gaps: Mapping[str, str] | None = None
+
+
+_MISSING = MachineResources(UNKNOWN, "no telemetry snapshot")
+
+
+def _fraction(value: object) -> tuple[float | None, str]:
+    """A finite number in 0 to 1, else None with why. A boolean is not a number."""
+    if value is None:
+        return None, _ABSENT
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None, _INVALID
+    number = float(value)
+    if not math.isfinite(number) or not 0.0 <= number <= 1.0:
+        return None, _INVALID
+    return number, ""
+
+
+def classify(
+    observed_at: object,
+    ttl_seconds: object,
+    status: object,
+    cpu: object,
+    memory: object,
+    swap: object,
+    *,
+    now: datetime,
+) -> MachineResources:
+    """Classify one stored row against ``now`` (timezone-aware)."""
+    label = status if isinstance(status, str) and status in KNOWN_STATUSES else UNKNOWN
+    if not isinstance(observed_at, str):
+        return MachineResources(UNKNOWN, "unreadable timestamp", status=label)
+    try:
+        observed = parse_observation_time(observed_at)
+    except ValueError:
+        return MachineResources(UNKNOWN, "unreadable timestamp", status=label)
+    if observed.tzinfo is None:
+        return MachineResources(UNKNOWN, "unreadable timestamp", status=label)
+    if isinstance(ttl_seconds, bool) or not isinstance(ttl_seconds, int) or not 1 <= ttl_seconds <= MAX_TTL_SECONDS:
+        return MachineResources(UNKNOWN, "invalid TTL", status=label)
+    try:
+        age = (now - observed).total_seconds()
+    except OverflowError:
+        return MachineResources(UNKNOWN, "unreadable timestamp", status=label)
+    if age < -CLOCK_SKEW_SECONDS:
+        return MachineResources(UNKNOWN, "timestamp ahead of the Hub clock", status=label, ttl_seconds=ttl_seconds)
+    age = max(0.0, age)
+    if age >= ttl_seconds:
+        return MachineResources(
+            STALE, "snapshot older than its TTL", age_seconds=age, ttl_seconds=ttl_seconds, status=label
+        )
+    gaps: dict[str, str] = {}
+    readings: dict[str, float | None] = {}
+    for key, raw in (("cpu", cpu), ("memory", memory), ("swap", swap)):
+        readings[key], gap = _fraction(raw)
+        if gap:
+            gaps[key] = gap
+    return MachineResources(
+        FRESH,
+        age_seconds=age,
+        ttl_seconds=ttl_seconds,
+        status=label,
+        cpu=readings["cpu"],
+        memory=readings["memory"],
+        swap=readings["swap"],
+        gaps=gaps,
+    )
+
+
+def load_resources(
+    conn: sqlite3.Connection, node_ids: Iterable[str], *, now: datetime | None = None
+) -> dict[str, MachineResources]:
+    """Classify the stored snapshot of each requested node with one bounded, read-only query.
+
+    Only the IDs passed in are read, at most ``MAX_NODES`` of them in sorted order. A node with no row
+    is absent from the result (callers treat that as unknown). A Hub whose telemetry table or columns
+    predate these fields reads as all-unknown instead of failing; any other database error propagates.
+    """
+    current = now or datetime.now(timezone.utc)
+    ids = sorted({node for node in node_ids if isinstance(node, str) and node})[:MAX_NODES]
+    if not ids:
+        return {}
+    try:
+        rows = conn.execute(
+            "SELECT t.node_id, t.observed_at, t.ttl_seconds, t.status, t.load, t.memory_pressure, t.swap_pressure "
+            "FROM json_each(?) AS ids CROSS JOIN fleet_machine_telemetry AS t ON t.node_id=ids.value",
+            (json.dumps(ids),),
+        ).fetchall()
+    except sqlite3.OperationalError as exc:
+        if str(exc).startswith(("no such table", "no such column")):
+            return {}
+        raise
+    return {
+        str(node): classify(observed, ttl, status, cpu, memory, swap, now=current)
+        for node, observed, ttl, status, cpu, memory, swap in rows
+    }
+
+
+def summarize(resources: Mapping[str, MachineResources], node_ids: Iterable[str]) -> dict[str, int]:
+    """Counts over exactly the nodes shown. A node with no reading counts as unknown."""
+    counts = {FRESH: 0, STALE: 0, UNKNOWN: 0}
+    for node in set(node_ids):
+        counts[resources.get(node, _MISSING).state] += 1
+    return counts
+
+
+def render_summary(counts: Mapping[str, int]) -> str:
+    total = sum(counts.values())
+    noun = "machine" if total == 1 else "machines"
+    return (
+        '<p class="resource-summary">Resource telemetry: '
+        f"{counts[FRESH]} fresh · {counts[STALE]} stale · {counts[UNKNOWN]} unknown of {total} {noun} shown</p>"
+    )
+
+
+def _esc(value: object) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def _age(seconds: float | None) -> str:
+    if seconds is None:
+        return "unknown"
+    seconds = max(0, int(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m"
+    if seconds < 86400:
+        return f"{seconds // 3600}h"
+    return f"{seconds // 86400}d"
+
+
+def _percent(value: float) -> str:
+    return f"{round(value * 100)}%"
+
+
+def _card(metric: str, title: str, headline: str, note: str, *, bar: float | None = None, tone: str = "") -> str:
+    meter = (
+        f'<progress value="{round(bar * 100)}" max="100" aria-label="{_esc(title)}"></progress>'
+        if bar is not None
+        else ""
+    )
+    mark = f' data-tone="{tone}"' if tone else ""
+    return (
+        f'<div class="resource-card" data-metric="{metric}"{mark}>'
+        f"<h4>{_esc(title)}</h4><b>{_esc(headline)}</b>{meter}<small>{_esc(note)}</small></div>"
+    )
+
+
+def _withheld(resources: MachineResources) -> str:
+    if resources.state == STALE:
+        return f"Withheld: last report {_age(resources.age_seconds)} ago"
+    return f"No current reading: {resources.reason}"
+
+
+def render_panel(resources: MachineResources | None) -> str:
+    """The four cards for one machine. ``None`` (no row) renders as unknown, never as zero."""
+    reading = resources or _MISSING
+    fresh = reading.state == FRESH
+    gaps = reading.gaps or {}
+    cards = []
+    cpu_note = "Node-reported, 0 to 100%. Busy share, or load average per CPU when sampling is unavailable."
+    cards.append(
+        _card("cpu", "CPU load", _percent(reading.cpu), cpu_note, bar=reading.cpu)
+        if fresh and reading.cpu is not None
+        else _card("cpu", "CPU load", "Unknown", gaps.get("cpu", "") if fresh else _withheld(reading), tone="unknown")
+    )
+    swap = (
+        f"Swap in use {_percent(reading.swap)}"
+        if fresh and reading.swap is not None
+        else f"Swap: {gaps['swap']}"
+        if fresh and "swap" in gaps
+        else "Swap: no current reading"
+    )
+    ram_note = f"Share of RAM not available to new work (1 - MemAvailable/MemTotal), not process use. {swap}."
+    cards.append(
+        _card("memory", "RAM unavailable", _percent(reading.memory), ram_note, bar=reading.memory)
+        if fresh and reading.memory is not None
+        else _card(
+            "memory",
+            "RAM unavailable",
+            "Unknown",
+            gaps.get("memory", "") if fresh else _withheld(reading),
+            tone="unknown",
+        )
+    )
+    cards.append(_card("disk", "Disk", "Unavailable", "No node reports disk space to the Hub.", tone="unknown"))
+    if reading.state == UNKNOWN:
+        headline, note = "Unknown", reading.reason[:1].upper() + reading.reason[1:]
+    elif fresh:
+        headline = "Fresh"
+        note = f"Observed {_age(reading.age_seconds)} ago, TTL {reading.ttl_seconds}s. Node status: {reading.status}."
+    else:
+        headline = "Stale"
+        note = f"Observed {_age(reading.age_seconds)} ago, TTL {reading.ttl_seconds}s. Node status: {reading.status}."
+    cards.append(_card("diagnostics", "Diagnostics", headline, note, tone="" if fresh else "unknown"))
+    return (
+        f'<section class="resource-panel" aria-label="Resource telemetry" data-state="{reading.state}">'
+        '<h3>Resources</h3><div class="resource-grid">' + "".join(cards) + "</div>"
+        '<p class="resource-source" data-search-exclude>Source: node telemetry snapshot. Age is Hub clock minus the node-reported '
+        "observation time.</p></section>"
+    )
+
+
+PANEL_CSS = """
+.resource-summary { margin:0 0 var(--space-3,12px); font-size:12px; color:var(--muted); }
+.resource-panel { margin:var(--space-3,12px) 0; }
+.resource-panel h3 { margin:0 0 var(--space-2,8px); }
+.resource-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(11rem,100%),1fr)); gap:var(--space-3,12px); }
+.resource-card { min-width:0; padding:var(--space-3,12px); border:1px solid var(--line); border-radius:var(--radius-card,8px); background:var(--surface); }
+.resource-card h4 { margin:0; font-size:11px; font-weight:600; text-transform:uppercase; color:var(--muted); }
+.resource-card b { display:block; margin:4px 0; font-size:20px; color:var(--ink); }
+.resource-card[data-tone="unknown"] b { font-size:14px; color:var(--muted); }
+.resource-card progress { display:block; width:100%; height:4px; margin:2px 0 6px; border:0; accent-color:var(--working); }
+.resource-card progress::-webkit-progress-bar { background:var(--bar-track); }
+.resource-card progress::-webkit-progress-value { background:var(--working); }
+.resource-card small, .resource-source { display:block; font-size:11px; color:var(--muted); overflow-wrap:anywhere; }
+.resource-source { margin:var(--space-2,8px) 0 0; }
+"""

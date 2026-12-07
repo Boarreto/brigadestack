@@ -78,6 +78,7 @@ The Brigade memory MCP server offers a small set of six tools. Setup does not wi
 - [Fleet campaigns on the Hub](fleet-campaigns.md)
 - [Fleet CI and local focused gates](fleet-ci.md)
 - [Fleet claim fencing](fleet-claim-fencing.md)
+- [Fleet Hub machine resource cards](fleet-machine-resources.md)
 - [Fleet Hub wire contract](phase-hub-contract.md)
 - [Fleet master roster](fleet-master-roster.md)
 - [Fleet MCP Events](fleet-mcp-events.md)

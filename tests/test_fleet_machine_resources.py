@@ -1,0 +1,285 @@
+"""CPU, RAM, disk and diagnostics cards: freshness, scope, privacy and edge cases (synthetic fixtures)."""
+
+from __future__ import annotations
+
+import sqlite3
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from brigade import fleet_hub
+from brigade import fleet_machine_resources as resources
+from brigade.fleet_machine_resources import FRESH, STALE, UNKNOWN
+
+NOW = datetime(2026, 3, 1, 12, 0, 0, tzinfo=timezone.utc)
+NODE_FRESH = "node-fresh"
+NODE_STALE = "node-stale"
+NODE_OTHER = "node-other"
+
+
+def stamp(seconds_ago: float) -> str:
+    return (NOW - timedelta(seconds=seconds_ago)).isoformat()
+
+
+def seed(conn, node, *, seconds_ago=10, ttl=120, status="available", cpu=0.25, memory=0.5, swap=0.1, observed=None):
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO fleet_machine_telemetry (node_id, machine, observed_at, ttl_seconds, status, load, "
+            "running, active_claims, usable_seats, credential_state, observed_id, updated_at, memory_pressure, "
+            "swap_pressure) VALUES (?, 'private-machine-name', ?, ?, ?, ?, ?, ?, ?, 'ok', 'obs-private', ?, ?, ?)",
+            (
+                node,
+                observed if observed is not None else stamp(seconds_ago),
+                ttl,
+                status,
+                cpu,
+                '{"session_ids": ["private-session"], "run_ids": ["private-run"]}',
+                '["private/claim"]',
+                '["private-seat"]',
+                stamp(0),
+                memory,
+                swap,
+            ),
+        )
+
+
+@pytest.fixture()
+def conn(tmp_path):
+    connection = fleet_hub.init_db(tmp_path / "hub.db")
+    yield connection
+    connection.close()
+
+
+def classify(**overrides):
+    base = dict(observed_at=stamp(10), ttl_seconds=120, status="available", cpu=0.25, memory=0.5, swap=0.1)
+    base.update(overrides)
+    return resources.classify(
+        base["observed_at"], base["ttl_seconds"], base["status"], base["cpu"], base["memory"], base["swap"], now=NOW
+    )
+
+
+def test_fresh_snapshot_keeps_its_numbers_and_age():
+    reading = classify()
+    assert reading.state == FRESH
+    assert (reading.cpu, reading.memory, reading.swap) == (0.25, 0.5, 0.1)
+    assert reading.age_seconds == 10
+    assert reading.ttl_seconds == 120
+    assert not reading.gaps
+
+
+def test_a_real_zero_is_shown_as_zero_but_a_missing_value_is_not():
+    zero = classify(cpu=0.0, memory=0.0, swap=0.0)
+    html = resources.render_panel(zero)
+    assert zero.state == FRESH and zero.cpu == 0.0
+    assert html.count("<b>0%</b>") == 2
+
+    missing = classify(cpu=None, memory=None, swap=None)
+    html = resources.render_panel(missing)
+    assert missing.cpu is None and missing.gaps == {
+        "cpu": "not reported",
+        "memory": "not reported",
+        "swap": "not reported",
+    }
+    assert "0%" not in html
+    assert html.count("<b>Unknown</b>") == 2  # CPU and RAM
+
+
+def test_ttl_boundary_and_stale_withholds_numbers():
+    assert classify(observed_at=stamp(119.9)).state == FRESH
+    stale = classify(observed_at=stamp(120))
+    assert stale.state == STALE
+    assert stale.cpu is stale.memory is stale.swap is None
+    html = resources.render_panel(stale)
+    assert "25%" not in html and "50%" not in html
+    assert "Withheld: last report 2m ago" in html
+    assert "<b>Stale</b>" in html
+    assert 'data-state="stale"' in html
+
+
+@pytest.mark.parametrize(
+    ("overrides", "reason"),
+    [
+        ({"observed_at": None}, "unreadable timestamp"),
+        ({"observed_at": "yesterday"}, "unreadable timestamp"),
+        ({"observed_at": "2026-03-01T11:59:50"}, "unreadable timestamp"),  # no timezone
+        ({"observed_at": stamp(-301)}, "timestamp ahead of the Hub clock"),
+        ({"ttl_seconds": 0}, "invalid TTL"),
+        ({"ttl_seconds": True}, "invalid TTL"),
+        ({"ttl_seconds": "120"}, "invalid TTL"),
+        ({"ttl_seconds": 86401}, "invalid TTL"),
+    ],
+)
+def test_unusable_timestamp_or_ttl_is_unknown_not_healthy(overrides, reason):
+    reading = classify(**overrides)
+    assert reading.state == UNKNOWN and reading.reason == reason
+    assert reading.cpu is reading.memory is reading.swap is None
+    html = resources.render_panel(reading)
+    assert "<b>Unknown</b>" in html and reason[:1].upper() + reason[1:] in html
+    assert "%" not in html.replace("0 to 100%", "")
+
+
+def test_small_clock_skew_is_fresh_and_never_negative_age():
+    reading = classify(observed_at=stamp(-299))
+    assert reading.state == FRESH and reading.age_seconds == 0.0
+
+
+@pytest.mark.parametrize("bad", [True, False, "0.5", float("nan"), float("inf"), -0.1, 1.01, [0.5], {"v": 1}])
+def test_invalid_fractions_are_ignored_not_rendered(bad):
+    reading = classify(cpu=bad, memory=bad, swap=bad)
+    assert reading.state == FRESH
+    assert reading.cpu is reading.memory is reading.swap is None
+    assert set(reading.gaps) == {"cpu", "memory", "swap"}
+    assert all(value == "invalid value ignored" for value in reading.gaps.values())
+    assert "invalid value ignored" in resources.render_panel(reading)
+
+
+def test_status_is_enumerated_and_escaped():
+    assert classify(status="busy").status == "busy"
+    hostile = classify(status="<img src=x onerror=alert(1)>")
+    assert hostile.status == UNKNOWN
+    assert "<img" not in resources.render_panel(hostile)
+
+
+def test_disk_card_is_always_unavailable_even_with_full_telemetry():
+    for reading in (classify(), classify(observed_at=stamp(999)), None):
+        html = resources.render_panel(reading)
+        card = html.split('data-metric="disk"')[1].split("</div>")[0]
+        assert "Unavailable" in card and "No node reports disk space to the Hub." in card
+        assert "<progress" not in card
+
+
+def test_labels_do_not_call_pressure_or_load_usage():
+    html = resources.render_panel(classify())
+    assert "CPU load" in html and "RAM unavailable" in html
+    assert "not process use" in html
+    assert "CPU usage" not in html and "RAM usage" not in html and "Memory used" not in html
+    assert "Swap in use 10%" in html
+
+
+def test_missing_row_renders_unknown_everywhere():
+    html = resources.render_panel(None)
+    assert html.count("<b>Unknown</b>") == 3  # CPU, RAM, diagnostics
+    assert "no telemetry snapshot" in html
+    assert "<progress" not in html
+
+
+def test_loader_classifies_fresh_stale_and_missing_nodes(conn):
+    seed(conn, NODE_FRESH)
+    seed(conn, NODE_STALE, seconds_ago=3600)
+    loaded = resources.load_resources(conn, [NODE_FRESH, NODE_STALE, "node-absent"], now=NOW)
+    assert set(loaded) == {NODE_FRESH, NODE_STALE}
+    assert loaded[NODE_FRESH].state == FRESH and loaded[NODE_STALE].state == STALE
+    counts = resources.summarize(loaded, [NODE_FRESH, NODE_STALE, "node-absent"])
+    assert counts == {FRESH: 1, STALE: 1, UNKNOWN: 1}
+    assert "1 fresh · 1 stale · 1 unknown of 3 machines shown" in resources.render_summary(counts)
+
+
+def test_summary_counts_only_the_nodes_shown(conn):
+    seed(conn, NODE_FRESH)
+    seed(conn, NODE_OTHER, seconds_ago=3600)
+    loaded = resources.load_resources(conn, [NODE_FRESH, NODE_OTHER], now=NOW)
+    assert resources.summarize(loaded, [NODE_FRESH]) == {FRESH: 1, STALE: 0, UNKNOWN: 0}
+    assert resources.summarize(loaded, []) == {FRESH: 0, STALE: 0, UNKNOWN: 0}
+    assert resources.summarize(loaded, [NODE_FRESH, NODE_FRESH]) == {FRESH: 1, STALE: 0, UNKNOWN: 0}
+    assert "of 1 machine shown" in resources.render_summary({FRESH: 1, STALE: 0, UNKNOWN: 0})
+
+
+def test_loader_reads_only_the_requested_nodes_in_one_statement(conn):
+    seed(conn, NODE_FRESH)
+    seed(conn, NODE_OTHER, cpu=0.99)
+    statements: list[str] = []
+    conn.set_trace_callback(statements.append)
+    loaded = resources.load_resources(conn, [NODE_FRESH], now=NOW)
+    conn.set_trace_callback(None)
+    assert set(loaded) == {NODE_FRESH}
+    selects = [s for s in statements if s.lstrip().upper().startswith("SELECT")]
+    assert len(selects) == 1
+    assert NODE_FRESH in selects[0] and NODE_OTHER not in selects[0]
+    assert not [s for s in statements if s.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE"))]
+    assert "99%" not in resources.render_panel(loaded.get(NODE_OTHER))
+
+
+def test_loader_bounds_the_node_list_and_ignores_junk_ids(conn):
+    ids = [f"node-{index:04d}" for index in range(resources.MAX_NODES + 25)]
+    for node in ids:
+        seed(conn, node)
+    loaded = resources.load_resources(conn, [*ids, "", None, 7], now=NOW)  # type: ignore[list-item]
+    assert len(loaded) == resources.MAX_NODES
+    assert set(loaded) == set(sorted(ids)[: resources.MAX_NODES])
+    assert resources.load_resources(conn, [], now=NOW) == {}
+    assert resources.load_resources(conn, ["", None], now=NOW) == {}  # type: ignore[list-item]
+
+
+def test_stored_garbage_values_classify_as_unknown_or_ignored():
+    conn = sqlite3.connect(":memory:")
+    with conn:
+        conn.execute(
+            "CREATE TABLE fleet_machine_telemetry (node_id TEXT, observed_at, ttl_seconds, status, load, memory_pressure, swap_pressure)"
+        )
+        conn.execute(
+            "INSERT INTO fleet_machine_telemetry VALUES ('node-text', ?, 120, 'busy', 'high', 7, NULL)", (stamp(5),)
+        )
+        conn.execute(
+            "INSERT INTO fleet_machine_telemetry VALUES ('node-ttl', ?, '120', 'busy', 0.1, 0.1, 0.1)", (stamp(5),)
+        )
+    loaded = resources.load_resources(conn, ["node-text", "node-ttl"], now=NOW)
+    assert loaded["node-text"].state == FRESH and loaded["node-text"].cpu is None
+    assert loaded["node-text"].gaps == {
+        "cpu": "invalid value ignored",
+        "memory": "invalid value ignored",
+        "swap": "not reported",
+    }
+    assert loaded["node-ttl"].state == UNKNOWN and loaded["node-ttl"].reason == "invalid TTL"
+
+
+def test_older_hub_schema_reads_as_unknown_instead_of_failing(tmp_path):
+    old = sqlite3.connect(tmp_path / "old.db")
+    assert resources.load_resources(old, [NODE_FRESH], now=NOW) == {}  # no table
+    old.execute("CREATE TABLE fleet_machine_telemetry (node_id TEXT, observed_at TEXT)")
+    assert resources.load_resources(old, [NODE_FRESH], now=NOW) == {}  # no value columns
+    old.close()
+
+
+def test_other_database_errors_propagate(tmp_path):
+    closed = sqlite3.connect(tmp_path / "x.db")
+    closed.close()
+    with pytest.raises(sqlite3.ProgrammingError):
+        resources.load_resources(closed, [NODE_FRESH], now=NOW)
+
+
+def test_panel_and_loader_never_expose_identifying_diagnostics(conn):
+    seed(conn, NODE_FRESH)
+    loaded = resources.load_resources(conn, [NODE_FRESH], now=NOW)
+    html = resources.render_panel(loaded[NODE_FRESH]) + resources.render_summary(
+        resources.summarize(loaded, [NODE_FRESH])
+    )
+    for private in (
+        "private-machine-name",
+        "private-session",
+        "private-run",
+        "private/claim",
+        "private-seat",
+        "obs-private",
+        NODE_FRESH,
+    ):
+        assert private not in html
+    assert not any(
+        hasattr(loaded[NODE_FRESH], name) for name in ("machine", "running", "active_claims", "credential_state")
+    )
+
+
+def test_panel_is_complete_for_a_busy_fresh_node():
+    html = resources.render_panel(classify(status="busy", cpu=0.97, memory=0.88, swap=0.4))
+    for expected in (
+        "97%",
+        "88%",
+        "Swap in use 40%",
+        "Node status: busy",
+        "Observed 10s ago, TTL 120s",
+        "<b>Fresh</b>",
+    ):
+        assert expected in html
+    assert html.count('class="resource-card"') == 4
+    assert html.count("<progress") == 2
+    # The static source line is boilerplate: the Capacity search must not index it.
+    assert 'class="resource-source" data-search-exclude' in html
