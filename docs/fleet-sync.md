@@ -404,9 +404,8 @@ phone over Tailscale:
   history, and Brigade event freshness. An indexed lookup finds the latest
   receipt for each displayed machine, including events outside its displayed
   run history. An event received at most 30 minutes ago is recent. A receipt
-  up to five seconds ahead of the board clock is recent and displays an age of
-  zero. Receipts more than 30 minutes old are quiet. Missing timestamps,
-  invalid timestamps, and receipts more than five seconds ahead are unknown.
+  at the board time displays an age of zero. Receipts more than 30 minutes
+  old are quiet. Missing, invalid, and future timestamps are unknown.
   The quiet count appears when machines match and marks when filters are active.
 - `GET /view/repos` — one row per observed repo: where it is running (node,
   seat/harness, state, elapsed), its claim (owner node, conductor, TTL

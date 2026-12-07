@@ -40,7 +40,6 @@ MACHINE_CARD_LIMIT = 200
 # reaching the hub; it needs a human look.
 STALE_AFTER_SECONDS = 30 * 60
 MACHINE_EVENT_FRESHNESS_MINUTES = 30
-MACHINE_EVENT_FUTURE_SKEW_SECONDS = 5
 
 VIEWS = ("machines", "repos")
 DEFAULT_VIEW = "machines"
@@ -545,9 +544,8 @@ def _machine_event_freshness(stamp: str | None, *, now: datetime) -> tuple[bool,
     if last_event is None:
         return False, "Brigade event freshness unknown"
     age = (now - last_event).total_seconds()
-    if age < -MACHINE_EVENT_FUTURE_SKEW_SECONDS:
+    if age < 0:
         return False, "Brigade event freshness unknown"
-    age = max(0, age)
     quiet = age > MACHINE_EVENT_FRESHNESS_MINUTES * 60
     label = f"no Brigade events for over {MACHINE_EVENT_FRESHNESS_MINUTES}m" if quiet else "recent Brigade events"
     return quiet, f"{label} (last event {format_age(age)})"

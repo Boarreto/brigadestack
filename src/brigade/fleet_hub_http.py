@@ -787,6 +787,8 @@ def make_handler(
             try:
                 fleet_hub_api_http.install_read_budget(conn, deadline)
                 conn.execute("BEGIN")
+                # A deferred BEGIN takes its snapshot on the first database read.
+                conn.execute("PRAGMA schema_version").fetchone()
                 include_all = _board_include_all(params)
                 current = datetime.now(timezone.utc)
                 offset = fleet_hub_status.clamp_board_offset(params.get("offset", ["0"])[0])

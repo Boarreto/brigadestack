@@ -148,14 +148,15 @@ def test_read_only_view_never_looks_up_hidden_machine(board_db, monkeypatch):
     assert "1 quiet among machines shown</p>" in read_only_page
 
 
-def test_future_skew_up_to_five_seconds_is_recent(board_db, monkeypatch):
+def test_equal_time_is_recent_and_any_future_receipt_is_unknown(board_db, monkeypatch):
     with closing(fleet_hub.open_db(board_db)) as conn:
-        seed_event(conn, monkeypatch, "node-skew", (NOW + timedelta(seconds=5)).isoformat())
-        seed_event(conn, monkeypatch, "node-future", (NOW + timedelta(seconds=5, microseconds=1)).isoformat())
+        seed_event(conn, monkeypatch, "node-now", NOW.isoformat())
+        seed_event(conn, monkeypatch, "node-future", (NOW + timedelta(microseconds=1)).isoformat())
 
     page = render_board(board_db, monkeypatch)
-    assert "recent Brigade events (last event 0s ago)" in card(page, "node-skew")
+    assert "recent Brigade events (last event 0s ago)" in card(page, "node-now")
     assert "Brigade event freshness unknown" in card(page, "node-future")
+    assert "0 quiet among machines shown" in page
 
 
 def test_latest_receipt_can_belong_to_lower_sequence(board_db, monkeypatch):
