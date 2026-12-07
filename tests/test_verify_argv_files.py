@@ -274,6 +274,16 @@ def test_interleaved_terminal_run_blocks_older_pass(verify_target, status, comma
     assert "reused_from" not in verification._latest_verify_receipt(verify_target)
 
 
+def test_interleaved_reuse_preserves_raw_command_rejection(verify_target):
+    assert verification.verify_run(target=verify_target, commands=[["echo", "a;b"]]) == 0
+    assert verification.verify_run(target=verify_target, commands=[["true"]]) == 0
+
+    assert verification.verify_run(target=verify_target, commands=["echo 'a;b'"]) == 2
+    receipt = verification._latest_verify_receipt(verify_target)
+    assert receipt["status"] == "rejected"
+    assert "reused_from" not in receipt
+
+
 def test_interleaved_reuse_respects_receipt_scan_bound(verify_target, monkeypatch):
     from brigade.work_cmd import verify_argv_files
 
@@ -286,13 +296,14 @@ def test_interleaved_reuse_respects_receipt_scan_bound(verify_target, monkeypatc
     assert "reused_from" not in verification._latest_verify_receipt(verify_target)
 
 
+@pytest.mark.parametrize("broken_json", ['{"status":"failed",', '{"status":"failed"}'])
 @pytest.mark.parametrize(
     ("bad_second", "pass_second", "newest_unrelated", "expect_reuse"),
     [(2, 1, True, False), (1, 1, True, False), (1, 2, False, True)],
     ids=["intervening-unreadable", "same-second-unreadable", "newest-pass"],
 )
 def test_unreadable_receipt_limits_reuse(
-    verify_target, monkeypatch, bad_second, pass_second, newest_unrelated, expect_reuse
+    verify_target, monkeypatch, bad_second, pass_second, newest_unrelated, expect_reuse, broken_json
 ):
     command = ["true"]
     with monkeypatch.context() as clock:
@@ -305,7 +316,7 @@ def test_unreadable_receipt_limits_reuse(
     root = verification.helpers._verify_runs_root(verify_target)
     broken = root / f"20260101-00000{bad_second}-work-verify-000000"
     broken.mkdir()
-    (broken / "receipt.json").write_text('{"status":"failed",')
+    (broken / "receipt.json").write_text(broken_json)
     if newest_unrelated:
         assert verification.verify_run(target=verify_target, commands=[["echo", "unrelated"]]) == 0
     assert verification.verify_run(target=verify_target, commands=[command]) == 0

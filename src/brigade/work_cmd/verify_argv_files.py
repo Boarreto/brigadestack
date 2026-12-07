@@ -58,8 +58,8 @@ def _recent_receipts(target: Path) -> Iterator[dict[str, Any]]:
         receipts = []
         for name in group:
             receipt = verification._verify_read_receipt(root / name)
-            if receipt is None:
-                # Its command and position within this group are unknown.
+            if receipt is None or not verification._receipt_planned_commands_identity(receipt):
+                # An unreadable receipt or unknown command makes this group ambiguous.
                 return
             receipts.append(receipt)
         yield from sorted(
@@ -90,6 +90,14 @@ def select_reuse_receipt(
             continue
         # A matching newer failure or refusal blocks an older pass. Likewise,
         # any input or command mismatch here requires a fresh execution.
+        for command in commands:
+            argv, _, _ = (
+                verification._verify_parse_argv(command, target)
+                if isinstance(command, list)
+                else verification._verify_parse_command(command, target)
+            )
+            if argv is None:
+                return None, None
         reusable, reason = reusable_receipt(target, commands, planned_display, fingerprint, receipt)
         return (receipt if reusable else None), reason
     return None, None
