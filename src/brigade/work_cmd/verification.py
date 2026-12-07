@@ -1065,7 +1065,7 @@ def _planned_commands_identity(commands: list[str | list[str]]) -> list[str]:
     return [_normalize_command_identity(command) for command in commands]
 
 
-def _receipt_planned_commands_identity(receipt: dict[str, Any]) -> list[str] | None:
+def _receipt_planned_commands_identity(receipt: dict[str, Any], *, require_complete: bool = False) -> list[str] | None:
     """Return normalized command identity from a verify receipt."""
     planned = receipt.get("planned_commands")
     if isinstance(planned, list) and all(isinstance(item, str) for item in planned):
@@ -1075,10 +1075,11 @@ def _receipt_planned_commands_identity(receipt: dict[str, Any]) -> list[str] | N
         return None
     display: list[str] = []
     for command in commands:
-        if isinstance(command, dict):
-            command_text = command.get("command")
-            if isinstance(command_text, str):
-                display.append(_normalize_command_identity(command_text))
+        command_text = command.get("command") if isinstance(command, dict) else None
+        if isinstance(command_text, str) and (not require_complete or command_text.strip()):
+            display.append(_normalize_command_identity(command_text))
+        elif require_complete:
+            return None
     return display or None
 
 
@@ -2009,13 +2010,11 @@ def verify_run(
         try:
             if before is not None:
                 fingerprint = before.tree[0]
-                latest = _latest_verify_receipt(target)
-                reusable, reuse_skipped = verify_argv_files.reusable_receipt(
-                    target, planned, planned_display, fingerprint, latest
+                latest, reuse_skipped = verify_argv_files.select_reuse_receipt(
+                    target, planned, planned_display, planned_identity, fingerprint
                 )
                 if (
-                    reusable
-                    and latest is not None
+                    latest is not None
                     and (gating := verify_gate.reuse_gating(target, latest, current_tree=fingerprint, facts=before))
                     is not None
                 ):
