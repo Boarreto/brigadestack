@@ -55,11 +55,17 @@ produce the same accepted variants.
 | fleet_questions | late-answer and desktop reply columns append. Order and DDL differ. Reply trigger is replaced by Python with current DDL. |
 | agent_actions | destination_thread addition. No residual difference in captured layouts. |
 
-All startup indexes and triggers are included in each real-run snapshot. Their
+All startup indexes and triggers are included in the repaired snapshots. Their
 presence and DDL converge across the captured upgrades. This includes event,
 claim expiry, lease, routing, message, question, paging, audit, policy and
 Worklore indexes/triggers. CHECK constraints also converge, including the
-retired-holder rebuild. No independent optional index exemption is added.
+retired-holder rebuild.
+
+Python startup creates `events_node_received` on fresh and existing v51
+databases. Rust accepts the layout before that additive repair and validates
+the full definition whenever the index is present. The
+[`events_node_received` deployment and rollback steps](../../../docs/runbooks/fleet-hub-proxmox.md#deploying-the-v51-machine-receipt-index)
+cover older Rust binaries.
 
 Schema v49 adds `fleet_findings` and `fleet_finding_grants` as required startup
 tables, including their complete indexes and constraints. Rust proxies findings

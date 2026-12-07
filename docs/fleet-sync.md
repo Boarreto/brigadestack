@@ -401,11 +401,13 @@ Hub-served Fleet dashboard (`src/brigade/fleet_dashboard.py`, routed by
 phone over Tailscale:
 
 - `GET /view/machines` shows each machine's live run count, held claims, run
-  history, and Brigade event freshness. Freshness uses the latest event the
-  hub received for that machine, including events outside the displayed run
-  history. An event received at most 30 minutes ago is recent. More than 30
-  minutes is quiet. A missing, invalid, or future timestamp is unknown. The
-  quiet count covers the displayed machines and marks when filters are active.
+  history, and Brigade event freshness. An indexed lookup finds the latest
+  receipt for each displayed machine, including events outside its displayed
+  run history. An event received at most 30 minutes ago is recent. A receipt
+  up to five seconds ahead of the board clock is recent and displays an age of
+  zero. Receipts more than 30 minutes old are quiet. Missing timestamps,
+  invalid timestamps, and receipts more than five seconds ahead are unknown.
+  The quiet count appears when machines match and marks when filters are active.
 - `GET /view/repos` — one row per observed repo: where it is running (node,
   seat/harness, state, elapsed), its claim (owner node, conductor, TTL
   remaining), its last outcome, and neutral `parallel activity` details when

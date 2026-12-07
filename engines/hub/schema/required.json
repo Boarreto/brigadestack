@@ -4210,6 +4210,35 @@
           "sql": "CREATE INDEX events_grokbot_run_seq ON events (run_id, sequence, received_at, digest) WHERE harness = 'grokbot'",
           "unique": 0
         },
+        "events_node_received": {
+          "columns": [
+            [
+              0,
+              "node_id",
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              1,
+              "received_at",
+              0,
+              "BINARY",
+              1
+            ],
+            [
+              2,
+              null,
+              0,
+              "BINARY",
+              0
+            ]
+          ],
+          "origin": "c",
+          "partial": 0,
+          "sql": "CREATE INDEX events_node_received ON events (node_id, received_at)",
+          "unique": 0
+        },
         "events_received_at": {
           "columns": [
             [
@@ -16684,6 +16713,35 @@
             "sql": "CREATE INDEX events_grokbot_run_seq ON events (run_id, sequence, received_at, digest) WHERE harness = 'grokbot'",
             "unique": 0
           },
+          "events_node_received": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "received_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_node_received ON events (node_id, received_at)",
+            "unique": 0
+          },
           "events_received_at": {
             "columns": [
               [
@@ -17014,6 +17072,35 @@
             "origin": "c",
             "partial": 1,
             "sql": "CREATE INDEX events_grokbot_run_seq ON events (run_id, sequence, received_at, digest) WHERE harness = 'grokbot'",
+            "unique": 0
+          },
+          "events_node_received": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "received_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_node_received ON events (node_id, received_at)",
             "unique": 0
           },
           "events_received_at": {
@@ -17348,6 +17435,35 @@
             "sql": "CREATE INDEX events_grokbot_run_seq ON events (run_id, sequence, received_at, digest) WHERE harness = 'grokbot'",
             "unique": 0
           },
+          "events_node_received": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "received_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_node_received ON events (node_id, received_at)",
+            "unique": 0
+          },
           "events_received_at": {
             "columns": [
               [
@@ -17680,6 +17796,35 @@
             "sql": "CREATE INDEX events_grokbot_run_seq ON events (run_id, sequence, received_at, digest) WHERE harness = 'grokbot'",
             "unique": 0
           },
+          "events_node_received": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "received_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_node_received ON events (node_id, received_at)",
+            "unique": 0
+          },
           "events_received_at": {
             "columns": [
               [
@@ -17833,6 +17978,338 @@
           }
         },
         "sql": "CREATE TABLE events (node_id TEXT NOT NULL, run_id TEXT NOT NULL, sequence INTEGER NOT NULL, digest TEXT NOT NULL, repo TEXT, seat TEXT, harness TEXT, state TEXT NOT NULL, ts TEXT NOT NULL, exit_status INTEGER, capability_fingerprint TEXT, received_at TEXT NOT NULL, repo_identity TEXT, context TEXT, PRIMARY KEY (node_id, run_id, sequence, digest))"
+      },
+      {
+        "autoincrement": false,
+        "checks": [],
+        "column_order": [
+          "node_id",
+          "run_id",
+          "sequence",
+          "digest",
+          "repo",
+          "seat",
+          "harness",
+          "state",
+          "ts",
+          "exit_status",
+          "capability_fingerprint",
+          "repo_identity",
+          "context",
+          "received_at"
+        ],
+        "columns": [
+          [
+            "capability_fingerprint",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "context",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "digest",
+            "TEXT",
+            1,
+            null,
+            4,
+            0
+          ],
+          [
+            "exit_status",
+            "INTEGER",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "harness",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "node_id",
+            "TEXT",
+            1,
+            null,
+            1,
+            0
+          ],
+          [
+            "received_at",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "repo",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "repo_identity",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "run_id",
+            "TEXT",
+            1,
+            null,
+            2,
+            0
+          ],
+          [
+            "seat",
+            "TEXT",
+            0,
+            null,
+            0,
+            0
+          ],
+          [
+            "sequence",
+            "INTEGER",
+            1,
+            null,
+            3,
+            0
+          ],
+          [
+            "state",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ],
+          [
+            "ts",
+            "TEXT",
+            1,
+            null,
+            0,
+            0
+          ]
+        ],
+        "foreign_keys": [],
+        "indexes": {
+          "events_grokbot_run_seq": {
+            "columns": [
+              [
+                0,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "sequence",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "received_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "digest",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 1,
+            "sql": "CREATE INDEX events_grokbot_run_seq ON events (run_id, sequence, received_at, digest) WHERE harness = 'grokbot'",
+            "unique": 0
+          },
+          "events_received_at": {
+            "columns": [
+              [
+                0,
+                "received_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_received_at ON events (received_at)",
+            "unique": 0
+          },
+          "events_run_seq": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_run_seq ON events (node_id, run_id, sequence)",
+            "unique": 0
+          },
+          "events_status_winner": {
+            "columns": [
+              [
+                0,
+                null,
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "received_at",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                "digest",
+                1,
+                "BINARY",
+                1
+              ],
+              [
+                5,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_status_winner ON events (CASE WHEN harness = 'grokbot' THEN 'grokbot' ELSE 'node:' || node_id END, run_id, sequence DESC, received_at DESC, digest DESC)",
+            "unique": 0
+          },
+          "sqlite_autoindex_events_1": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "run_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                "sequence",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                3,
+                "digest",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                4,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "pk",
+            "partial": 0,
+            "sql": "",
+            "unique": 1
+          }
+        },
+        "sql": "CREATE TABLE events (node_id TEXT NOT NULL, run_id TEXT NOT NULL, sequence INTEGER NOT NULL, digest TEXT NOT NULL, repo TEXT, seat TEXT, harness TEXT, state TEXT NOT NULL, ts TEXT NOT NULL, exit_status INTEGER, capability_fingerprint TEXT, repo_identity TEXT, context TEXT, received_at TEXT NOT NULL, PRIMARY KEY (node_id, run_id, sequence, digest))"
       },
       {
         "autoincrement": false,
@@ -18010,6 +18487,35 @@
             "origin": "c",
             "partial": 1,
             "sql": "CREATE INDEX events_grokbot_run_seq ON events (run_id, sequence, received_at, digest) WHERE harness = 'grokbot'",
+            "unique": 0
+          },
+          "events_node_received": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "received_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_node_received ON events (node_id, received_at)",
             "unique": 0
           },
           "events_received_at": {
@@ -18344,6 +18850,35 @@
             "sql": "CREATE INDEX events_grokbot_run_seq ON events (run_id, sequence, received_at, digest) WHERE harness = 'grokbot'",
             "unique": 0
           },
+          "events_node_received": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "received_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_node_received ON events (node_id, received_at)",
+            "unique": 0
+          },
           "events_received_at": {
             "columns": [
               [
@@ -18674,6 +19209,35 @@
             "origin": "c",
             "partial": 1,
             "sql": "CREATE INDEX events_grokbot_run_seq ON events (run_id, sequence, received_at, digest) WHERE harness = 'grokbot'",
+            "unique": 0
+          },
+          "events_node_received": {
+            "columns": [
+              [
+                0,
+                "node_id",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                1,
+                "received_at",
+                0,
+                "BINARY",
+                1
+              ],
+              [
+                2,
+                null,
+                0,
+                "BINARY",
+                0
+              ]
+            ],
+            "origin": "c",
+            "partial": 0,
+            "sql": "CREATE INDEX events_node_received ON events (node_id, received_at)",
             "unique": 0
           },
           "events_received_at": {

@@ -40,6 +40,7 @@ MACHINE_CARD_LIMIT = 200
 # reaching the hub; it needs a human look.
 STALE_AFTER_SECONDS = 30 * 60
 MACHINE_EVENT_FRESHNESS_MINUTES = 30
+MACHINE_EVENT_FUTURE_SKEW_SECONDS = 5
 
 VIEWS = ("machines", "repos")
 DEFAULT_VIEW = "machines"
@@ -541,9 +542,12 @@ def _machine_glyph() -> str:
 
 def _machine_event_freshness(stamp: str | None, *, now: datetime) -> tuple[bool, str]:
     last_event = _parse_stamp(stamp)
-    if last_event is None or last_event > now:
+    if last_event is None:
         return False, "Brigade event freshness unknown"
     age = (now - last_event).total_seconds()
+    if age < -MACHINE_EVENT_FUTURE_SKEW_SECONDS:
+        return False, "Brigade event freshness unknown"
+    age = max(0, age)
     quiet = age > MACHINE_EVENT_FRESHNESS_MINUTES * 60
     label = f"no Brigade events for over {MACHINE_EVENT_FRESHNESS_MINUTES}m" if quiet else "recent Brigade events"
     return quiet, f"{label} (last event {format_age(age)})"
@@ -685,7 +689,9 @@ def _machine_board(
         return machine_sort_key(node_id, by_node.get(node_id, []), query)
 
     shown_ids = sorted(node_ids, key=card_key)[:MACHINE_CARD_LIMIT]
-    last_heard = load_last_heard(shown_ids) if load_last_heard is not None and shown_ids else {}
+    if not shown_ids:
+        return '<p class="machine-empty">No machines match.</p>'
+    last_heard = load_last_heard(shown_ids) if load_last_heard is not None else {}
     cards = []
     quiet_count = 0
     for node_id in shown_ids:
@@ -709,8 +715,6 @@ def _machine_board(
     summary = (
         f'<p class="page-summary">Brigade event freshness · {quiet_count} quiet among machines shown{filters_note}</p>'
     )
-    if not cards:
-        return summary + '<p class="machine-empty">No machines match.</p>'
     return summary + f'<section class="machine-board" aria-label="Machines">{"".join(cards)}</section>'
 
 

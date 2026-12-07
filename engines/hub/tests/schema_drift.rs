@@ -25,6 +25,7 @@ fn schema_gate_fails_closed_then_recovers_and_mutations_are_detected() {
         "PRAGMA user_version=999",
         "ALTER TABLE events ADD COLUMN unexpected TEXT",
         "DROP INDEX events_received_at",
+        "DROP INDEX events_node_received; CREATE INDEX events_node_received ON events (received_at, node_id)",
         "ALTER TABLE fleet_master_roster_revisions ADD COLUMN unexpected TEXT",
         "CREATE TABLE unexpected (value TEXT)",
         "CREATE INDEX unexpected ON events (digest)",
