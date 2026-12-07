@@ -1,7 +1,7 @@
 """Cross-platform descriptor-relative no-follow primitives.
 
 POSIX uses ``dir_fd`` plus ``O_NOFOLLOW``. Windows delegates to
-``work_cmd.nt_dirfd``. Callers that already monkeypatch
+``nt_dirfd``. Callers that already monkeypatch
 ``authority_store`` availability helpers keep those seams: this module is
 the implementation, and ``authority_store`` re-branches on its own names.
 """
@@ -24,7 +24,7 @@ _RENAME_NOREPLACE = 1
 
 def _nt_dirfd() -> Any:
     """Load the Windows helper without importing the work_cmd package facade."""
-    return importlib.import_module("brigade.work_cmd.nt_dirfd")
+    return importlib.import_module("brigade.nt_dirfd")
 
 
 def posix_available() -> bool:
