@@ -292,6 +292,7 @@ def capture_after_and_diff(
     *,
     timeout: float = 10.0,
     sync_timeout: float | None = None,
+    tree_unchanged: bool = False,
 ) -> dict[str, Any]:
     """Sync after verification, diff against the snapshot, write sidecar when available."""
     try:
@@ -326,6 +327,9 @@ def capture_after_and_diff(
 
         db_path = Path(str(before.get("db_path") or engine_paths.code_graph_db(target).path))
         snapshot_path = Path(str(before.get("before_snapshot_path") or run_dir / SNAPSHOT_NAME))
+        if tree_unchanged and not defer_windows and before.get("stale_graph_used") is False:
+            payload = _success_payload(target, db_path, snapshot_path, before, None, timeout, {}, tree_unchanged=True)
+            return _write_and_compact(run_dir, payload, snapshot_path=snapshot_path)
         # A live refresh owns the write path. Read the last committed index instead.
         refresh = (
             code_graph_background.status_or_start(target, db_path)
@@ -701,13 +705,14 @@ def _success_payload(
     after_snapshot_sha256: str | None = None,
     stale_after: bool = False,
     digest: dict[str, Any] | None = None,
+    tree_unchanged: bool = False,
 ) -> dict[str, Any]:
     changed_symbols = _changed_symbols(diff_payload)
     # graphtrail names its counts block "summary" (locked by the diff golden fixture).
     counts_value = diff_payload.get("summary")
     raw_counts = counts_value if isinstance(counts_value, dict) else {}
-    digest_metadata = {}
-    if digest is not None:
+    shortcut_metadata: dict[str, Any] = {}
+    if digest is not None or tree_unchanged:
         raw_counts = dict.fromkeys(
             (
                 "added_nodes",
@@ -720,7 +725,9 @@ def _success_payload(
             ),
             0,
         )
-        digest_metadata = {"delta_source": "digest_equal", "digest": digest}
+        shortcut_metadata["delta_source"] = "tree_unchanged" if tree_unchanged else "digest_equal"
+    if digest is not None:
+        shortcut_metadata["digest"] = digest
     edge_churn = _edge_churn(diff_payload)
     return {
         "ok": True,
@@ -747,7 +754,7 @@ def _success_payload(
         },
         "stale_graph_used": before.get("stale_graph_used") is True,
         **_capture_metadata(before),
-        **digest_metadata,
+        **shortcut_metadata,
     }
 
 

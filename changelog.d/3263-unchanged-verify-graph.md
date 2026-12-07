@@ -1,0 +1,1 @@
+- Skip the second code graph sync during verification when the Git tree fingerprint matches a fresh baseline. The graph delta records zero changes.
