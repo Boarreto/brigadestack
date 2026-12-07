@@ -130,6 +130,7 @@ def build_view(
         view,
         session_breakdown=breakdown,
         machine_pressure=machine_pressure,
+        session_observers=fleet_t3_health.observer_reports(conn, station_ids, now),
         machine_resources=fleet_machine_resources.load_resources(conn, station_ids, now=now),
     )
     return view, live_runs, interactive_sessions

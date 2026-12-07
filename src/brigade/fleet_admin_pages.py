@@ -332,11 +332,36 @@ class _MachineLoad(NamedTuple):
     placement: float | None
     placement_text: str
     sessions_text: str
+    sessions_known: bool
+    session_source: str
+    busy_reason: str  # The Overview's "Busy because: ..." text when it applies, else "".
 
 
 def _percent(value: float) -> str:
     # Placement session load is sessions over configured slots, so it can pass 100%. Bound the text, not the value.
     return ">999%" if value > 9.99 else f"{value:.0%}"
+
+
+def _sessions_reading(
+    view: deck.DeckView, station: deck.StationView, machine: deck.MachineState | None
+) -> tuple[str, bool, str]:
+    """(display text, whether the count is trusted, its source) for a machine's agent sessions.
+
+    The count is the hub's unexpired interactive session reports. Those expire when a node stops
+    reporting, so it is only a count while the node's T3 observer is current; otherwise it is a floor of
+    what has not yet expired. Same reason placement uses, so the Deck never trusts a count it does not.
+    """
+    stamp, reason = view.session_observers.get(station.station.node_id, (None, None))
+    if reason is None and machine is not None and machine.unused_reason in T3_UNKNOWN_LABELS:
+        reason = machine.unused_reason
+    if reason is None:
+        source = f"hub session reports; T3 observer last succeeded {stamp}" if stamp else "hub session reports"
+        return str(station.sessions), True, source
+    seen = f"T3 observer last succeeded {stamp}" if stamp else "T3 observer never reported"
+    if view.session_observers.get(station.station.node_id) is None:
+        return "unknown (session observer not reporting)", False, "T3 observer not reporting"
+    text = f"unknown ({seen}; {station.sessions} unexpired reports not trusted)"
+    return text, False, f"hub session reports; {seen}"
 
 
 def _machine_load(
@@ -348,15 +373,16 @@ def _machine_load(
     load, a weighted session count over configured slots. They are different measurements, and neither is
     shown for a stale or offline machine, so a last-known value never reads as current.
     """
-    sessions_text = str(station.sessions)
-    if machine is not None and machine.unused_reason in T3_UNKNOWN_LABELS:
-        sessions_text = "unknown (session observer not reporting)"
+    sessions_text, sessions_known, source = _sessions_reading(view, station, machine)
+    busy = _overview_machine_load(view, station, machine, status)
+    busy_reason = busy if busy.startswith("Busy because: ") else ""
+    tail = (sessions_text, sessions_known, source, busy_reason)
     if machine is None:
         reason = "unknown (no telemetry)"
-        return _MachineLoad(None, reason, None, reason, sessions_text)
+        return _MachineLoad(None, reason, None, reason, *tail)
     if status in {"offline", "stale"}:
         reason = f"not current ({status} telemetry)"
-        return _MachineLoad(None, reason, None, reason, sessions_text)
+        return _MachineLoad(None, reason, None, reason, *tail)
     try:
         cpu: float | None = float(machine.load)
     except ValueError:
@@ -369,12 +395,12 @@ def _machine_load(
         cpu = None
     placement = view.machine_pressure.get(machine.node_id, (None, None))[1]
     if placement is None or not math.isfinite(placement):
-        return _MachineLoad(cpu, cpu_text, None, "unknown (no session count)", sessions_text)
+        return _MachineLoad(cpu, cpu_text, None, "unknown (no session count)", *tail)
     placement = max(placement, 0.0)
     placement_text = f"{_percent(placement)} of configured slots"
     if placement >= 1.0:
         placement_text += " (at or over capacity)"
-    return _MachineLoad(cpu, cpu_text, placement, placement_text, sessions_text)
+    return _MachineLoad(cpu, cpu_text, placement, placement_text, *tail)
 
 
 def _machine_bars(station: deck.StationView, load: _MachineLoad) -> str:
@@ -392,6 +418,8 @@ def _machine_bars(station: deck.StationView, load: _MachineLoad) -> str:
             f'<progress class="load-bar{high}" value="{min(round(load.placement * 100), 100)}" max="100" '
             f'aria-label="Placement session load {_esc(_percent(load.placement))}"></progress>'
         )
+    if load.busy_reason:
+        rows.append(f'<span class="resource-note">{_esc(load.busy_reason)}</span>')
     rows.append(f'<span class="resource-note">Agent sessions: {_esc(load.sessions_text)}</span>')
     rows.append(f'<span class="resource-note">Capacity: {capacity} configured slots</span>')
     rows.append(f'<span class="resource-note">Managed runs: {station.busy} / {capacity} slots</span>')
@@ -516,6 +544,7 @@ def render_capacity(
                             "Agent sessions": load.sessions_text,
                             "CPU utilization": load.cpu_text,
                             "Placement session load": load.placement_text,
+                            "Busy reason": load.busy_reason.removeprefix("Busy because: "),
                             "Last seen": overview.format_age(overview.seconds_since(machine.last_observed_at, now))
                             if machine
                             else "unknown",
@@ -535,6 +564,7 @@ def render_capacity(
                                 "Status code": status,
                                 "Reason code": machine.unused_reason if machine else "unknown",
                                 "Last run report": station.last_heard or "unknown",
+                                "Session count source": load.session_source,
                                 "Node": station.station.node_id,
                             }
                         )
@@ -593,9 +623,12 @@ def render_capacity(
     return document(content, view, now, nonce=nonce, title="Capacity", active=tab, worklore_enabled=worklore_enabled)
 
 
-def _overview_live_work(view: deck.DeckView, station: deck.StationView) -> str:
+def _overview_live_work(
+    view: deck.DeckView, station: deck.StationView, machine: deck.MachineState | None = None
+) -> str:
     capacity = station.station.capacity
-    total = station.sessions + station.busy
+    _, sessions_known, source = _sessions_reading(view, station, machine)
+    total = (station.sessions if sessions_known else 0) + station.busy
     groups = view.session_breakdown.get(station.station.node_id, ())
     details = ""
     if groups:
@@ -605,7 +638,11 @@ def _overview_live_work(view: deck.DeckView, station: deck.StationView) -> str:
         overlap = " (may overlap)" if linked and cloud else ""
         details = f"<small>{_esc(harnesses)} ({linked} T3-linked, {cloud} cloud){overlap}</small>"
     managed = f"<small>brigade run {station.busy}/{capacity}</small>" if station.busy else ""
-    headline = f"<span>Agent sessions</span><b>{station.sessions}</b>" if total else "<span>No live work</span>"
+    if not sessions_known:
+        headline = "<span>Agent sessions</span><b>unknown</b>"
+        details = f"<small>{_esc(source)}</small>"
+    else:
+        headline = f"<span>Agent sessions</span><b>{station.sessions}</b>" if total else "<span>No live work</span>"
     return (
         f'<div class="overview-machine-capacity"><div>{headline}</div>'
         f'<progress class="overview-use-bar" value="{total}" max="{max(1, capacity)}" aria-label="Live work"></progress>'
@@ -675,7 +712,7 @@ def render_overview_machines(view: deck.DeckView, now: datetime) -> str:
             + "</small>"
             + (f"<small>{center_link}</small>" if center_link else "")
             + "</div>"
-            + _overview_live_work(view, station)
+            + _overview_live_work(view, station, machine)
             + '<div class="overview-machine-load"><b>'
             + _esc(_overview_machine_load(view, station, machine, status))
             + '</b></div><div class="overview-machine-age"><span>Telemetry</span><b>'
