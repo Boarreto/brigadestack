@@ -111,6 +111,8 @@ The operator can inspect or stop work and place gates where approval is needed. 
 
 ### Agent activity
 
+Both `brigade center activity` and `brigade center reviews` accept non-negative `--limit` values (default 50). Zero returns no rows; negative values fail with exit code 2 before center data is read, in text and JSON modes.
+
 `brigade center activity --json` keeps its existing receipt list and adds a version 2 `agent_activity` section. BrigadeStack run records are local authoritative observations. Codex and Cursor session files are best-effort observations: Center reads only a short head of each session file to derive a truncated task label (dated cwd folder name preferred, otherwise the first user prompt line) and an optional model id. Absolute paths, full transcripts, and environment values stay out of the payload. A missing source is shown as stale, never as completed. Missing task text renders as `Unknown task`.
 
 The Agent Activity dashboard is visual-first: machine cards (one per configured host, plus cloud) group agent tiles, with the spreadsheet table retained as a secondary section. Completed items older than `completed_window_seconds` (configurable in the sources file, default 3600) collapse behind a per-card expander. The Cloud card is fed by the local cloud dispatch registry (`brigade run cloud status`); when empty it shows the #890 placeholder, and when the registry has entries it renders real cloud rows.
@@ -1465,7 +1467,7 @@ Code review producer commands:
 - `brigade work review init` writes gitignored `.brigade/reviews.toml` with disabled starter entries for Codex review, Claude Opus review, and custom local reviewers.
 - `brigade work review plan` shows configured reviewer commands, cwd, timeout, target paths, base ref, output path, findings path, and command blockers without executing anything.
 - `brigade work review run <reviewer-id>` and `run --all` execute configured reviewers explicitly, never through a shell, and write receipts under `.brigade/reviews/runs/`.
-- `brigade work review runs` and `brigade work review show <run-id>` inspect review receipts, including exit code, timeout state, stdout/stderr summaries, log paths, findings path, and reviewed completed task ids when available.
+- `brigade work review runs` accepts a non-negative `--limit` (default 20); zero lists no receipts and negative values return exit code 2 with stderr only, including in JSON mode. It and `brigade work review show <run-id>` inspect review receipts, including exit code, timeout state, stdout/stderr summaries, log paths, findings path, and reviewed completed task ids when available.
 - `brigade work review import-findings <run-id>` reads the run's normalized findings JSON, redacts unsafe values, and routes findings into the existing work inbox with source `code-review`.
 - `brigade work review findings` and `finding-show <finding-id-or-import-id>` inspect imported review findings by reviewer, run, severity, category, path, inbox status, and resolution state.
 - `brigade work review closeout <run-id>` or `closeout latest` writes a local closeout record that connects review findings to pending imports, dismissals, promoted tasks, completed tasks, and source-fingerprint changes requiring re-review.
@@ -2252,6 +2254,7 @@ The current managed tools:
 `brigade doctor` folds installed tools into its report and surfaces each tool's own health.
 `brigade components list --json` reports the managed machine surfaces each tool exposes, including doctor JSON, bounded markdown briefs, summary JSON, and verify commands where available.
 `brigade components discover` finds local `station.json` catalogs (`brigade.station.v1`) under cwd and common repo roots.
+`--max-depth` must be non-negative. Use `0` for the root only, `1` to include children, and `2` (the default) to include grandchildren.
 A missing optional tool is not a failure.
 It shows up as a non-failing `[todo]` hint telling you to run `brigade add <component>`.
 

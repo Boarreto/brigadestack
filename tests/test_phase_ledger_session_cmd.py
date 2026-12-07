@@ -918,6 +918,76 @@ def test_phase_execution_session_lifecycle(tmp_path, capsys):
     assert closed["closeout"]["reason"] == "Checked session."
 
 
+def test_phase_session_list_rejects_negative_limit(tmp_path, capsys):
+    args = [
+        "work",
+        "phases",
+        "session",
+        "list",
+        "--target",
+        str(tmp_path),
+        "--limit",
+        "-1",
+    ]
+
+    for flags in ([], ["--json"]):
+        assert cli.main(args + flags) == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "--limit" in captured.err
+
+
+def test_phase_session_list_zero_and_positive_limits(tmp_path, capsys, monkeypatch):
+    started_ids = []
+
+    for index in range(3):
+        started_at = datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=index)
+        monkeypatch.setattr(phases_cmd.session_lifecycle, "_now", lambda value=started_at: value)
+        assert (
+            cli.main(
+                [
+                    "work",
+                    "phases",
+                    "session",
+                    "start",
+                    "--target",
+                    str(tmp_path),
+                    "--range",
+                    "211-213",
+                    "--goal",
+                    f"Session {index + 1}",
+                    "--json",
+                ]
+            )
+            == 0
+        )
+
+        session = json.loads(capsys.readouterr().out)
+        started_ids.append(session["session_id"])
+
+    args = [
+        "work",
+        "phases",
+        "session",
+        "list",
+        "--target",
+        str(tmp_path),
+        "--json",
+    ]
+
+    assert cli.main(args + ["--limit", "0"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+
+    assert listed["session_count"] == 0
+    assert listed["sessions"] == []
+
+    assert cli.main(args + ["--limit", "2"]) == 0
+    listed = json.loads(capsys.readouterr().out)
+
+    assert listed["session_count"] == 2
+    assert [row["session_id"] for row in listed["sessions"]] == [started_ids[2], started_ids[1]]
+
+
 def test_phase_session_next_and_resume_classify_safe_step(tmp_path, capsys):
     assert (
         cli.main(

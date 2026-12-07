@@ -3,6 +3,8 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
+import pytest
+
 from brigade import center_cmd
 from brigade import cli
 from brigade import context_cmd
@@ -728,6 +730,39 @@ def test_learning_replay_export_compare_redaction_release_and_center(tmp_path, c
     assert any(item["subsystem"] == "learning" and "regressed" in item["safe_summary"] for item in reviews["reviews"])
 
 
+@pytest.mark.parametrize(
+    ("flag", "error"),
+    [
+        ("--before-count", "error: --before-count must be zero or a positive integer"),
+        ("--after-count", "error: --after-count must be zero or a positive integer"),
+    ],
+)
+def test_learning_replay_export_rejects_negative_counts_before_writing(tmp_path, capsys, flag, error):
+    result = cli.main(
+        [
+            "learn",
+            "replay",
+            "export",
+            "scenario-one",
+            "--target",
+            str(tmp_path),
+            "--before-summary",
+            "before",
+            "--after-summary",
+            "after",
+            flag,
+            "-1",
+            "--json",
+        ]
+    )
+
+    captured = capsys.readouterr()
+    assert result == 2
+    assert captured.out == ""
+    assert error in captured.err
+    assert not (tmp_path / ".brigade" / "learn" / "replays").exists()
+
+
 def test_tool_pack_and_sync_plan(tmp_path, capsys):
     assert tools_cmd.init(target=tmp_path, update_gitignore=False) == 0
     capsys.readouterr()
@@ -746,6 +781,34 @@ def test_tool_pack_and_sync_plan(tmp_path, capsys):
     assert apply_payload["dry_run"] is True
     assert tools_cmd.pack_archive(target=tmp_path, pack_id=pack["pack_id"], json_output=True) == 0
     assert json.loads(capsys.readouterr().out)["status"] == "archived"
+
+
+@pytest.mark.parametrize("output_flags", [[], ["--json"]], ids=["text", "json"])
+def test_tool_pack_list_rejects_negative_limit(tmp_path, capsys, output_flags):
+    assert tools_cmd.init(target=tmp_path, update_gitignore=False) == 0
+    assert tools_cmd.pack_build(target=tmp_path, json_output=True) == 0
+    capsys.readouterr()
+
+    assert cli.main(["tools", "pack", "list", "--target", str(tmp_path), "--limit", "-1", *output_flags]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err == "error: --limit must be a non-negative integer\n"
+
+
+@pytest.mark.parametrize("limit", [0, 1])
+def test_tool_pack_list_accepts_non_negative_limits(tmp_path, capsys, limit):
+    assert tools_cmd.init(target=tmp_path, update_gitignore=False) == 0
+    capsys.readouterr()
+    assert tools_cmd.pack_build(target=tmp_path, json_output=True) == 0
+    pack_id = json.loads(capsys.readouterr().out)["pack_id"]
+
+    args = ["tools", "pack", "list", "--target", str(tmp_path), "--limit", str(limit), "--json"]
+    assert cli.main(args) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    payload = json.loads(captured.out)
+    assert payload["pack_count"] == limit
+    assert [pack["pack_id"] for pack in payload["packs"]] == ([pack_id] if limit else [])
 
 
 def test_closeout_commands_and_acceptance_summary(tmp_path, capsys):
