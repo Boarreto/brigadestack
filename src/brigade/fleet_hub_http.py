@@ -44,7 +44,7 @@ from . import (
 from . import fleet_hub as _hub
 from . import fleet_hub_policy_api
 from . import fleet_hub_roster_page
-from . import fleet_hub_status
+from . import fleet_hub_status, fleet_machine_runners
 from . import fleet_hub_event_bounds as request_bounds
 from .fleet_hub_claim_cardinality import ClaimCardinalityError
 from .fleet_hub_http_reject import RejectedUploadMixin
@@ -868,12 +868,15 @@ def make_handler(
                     if self._authorized() and view == "machines"
                     else {}
                 )
-                center_urls = (
-                    fleet_hub_status.machine_center_urls(
-                        conn,
-                        {node["node_id"] for node in nodes}
-                        | {claim["owner_node"] for claim in claims if claim.get("owner_node")}
-                        | set(unread_counts),
+                board_node_ids = (
+                    {node["node_id"] for node in nodes}
+                    | {claim["owner_node"] for claim in claims if claim.get("owner_node")}
+                    | set(unread_counts)
+                )
+                center_urls = fleet_hub_status.machine_center_urls(conn, board_node_ids) if view == "machines" else {}
+                runners = (
+                    fleet_machine_runners.machine_runners(
+                        conn, board_node_ids, now=current, operator=self._roster_auth()[1]
                     )
                     if view == "machines"
                     else {}
@@ -1013,6 +1016,7 @@ def make_handler(
                     complete_base_node_ids=render_unread_exclusions,
                     truncated_node_ids=truncated_node_ids,
                     center_urls=center_urls,
+                    runners=runners,
                     load_last_heard=lambda node_ids: fleet_command_deck.fetch_last_heard(conn, node_ids),
                 )
             except ClaimFenceError as exc:
