@@ -78,7 +78,7 @@ def test_authenticated_get_shows_fresh_stale_and_unknown_machines_with_scoped_fi
 
     fresh, stale, unknown = (_panel(details[name][1]) for name in ("linux-a", "linux-b", "cloud-c"))
     assert 'data-state="fresh"' in fresh
-    assert "<b>42%</b>" in _card(fresh, "cpu") and "CPU utilization" in _card(fresh, "cpu")
+    assert "<b>42%</b>" in _card(fresh, "cpu") and "Reported CPU load" in _card(fresh, "cpu")
     assert "<b>63% unavailable</b>" in _card(fresh, "memory") and "Swap in use 5%" in _card(fresh, "memory")
     assert "<b>Fresh</b>" in _card(fresh, "diagnostics")
 

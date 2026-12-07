@@ -1,6 +1,6 @@
 # Fleet Hub machine resource cards
 
-The resource panel shows four cards for one machine: CPU utilization, RAM
+The resource panel shows four cards for one machine: reported CPU load, RAM
 unavailable to allocate, disk and diagnostics. It appears in the detail pane of
 each machine on the Capacity Machines tab (`/deck/capacity`), under the machine's
 fields, with a one-line count of fresh, stale and unknown machines above the
@@ -16,15 +16,15 @@ Each reading is a node-reported fraction from 0 to 1, shown as a whole percent.
 
 | Card | Field | What it means |
 | --- | --- | --- |
-| CPU utilization | `load` | CPU busy share over about one second on Linux. When sampling is unavailable, the one-minute load average divided by CPU count, capped at 1. The Hub does not store which of the two it received. |
+| Reported CPU load | `load` | CPU busy share over about one second on Linux. When sampling is unavailable, the one-minute load average divided by CPU count, capped at 1. The Hub does not store which of the two it received. |
 | RAM unavailable to allocate | `memory_pressure` | `1 - MemAvailable / MemTotal`: the share of RAM not available to allocate. It is not process memory use. |
 | Swap in use (RAM card note) | `swap_pressure` | Share of swap in use. |
 | Disk | none | No node reports disk space to the Hub, so the card always reads Unavailable. |
 | Diagnostics | `observed_at`, `ttl_seconds`, `status` | Snapshot state, age, the report's own TTL and the node's status word. |
 
-The CPU card uses the name the Capacity page already gives the same `load`
-value, "CPU utilization", so one measurement never appears under two names. Its
-note states the load-average fallback. The RAM card prints the figure as "63%
+The CPU card is named "Reported CPU load" because the stored value can be either
+basis: a busy share or a load average per CPU. Its note states the fallback. The
+name is used in the card title, its accessibility label, and these docs. The RAM card prints the figure as "63%
 unavailable", and a missing reading prints "No reading" instead of a percentage.
 A load average and a memory-pressure fraction are not usage figures, and the
 panel does not label them as usage. The Hub's own disk sampler measures the Hub

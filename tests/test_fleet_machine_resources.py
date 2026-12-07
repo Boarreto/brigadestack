@@ -150,7 +150,7 @@ def test_disk_card_is_always_unavailable_even_with_full_telemetry():
 
 def test_labels_do_not_call_pressure_or_load_usage():
     html = resources.render_panel(classify())
-    assert "CPU utilization" in html and "RAM unavailable to allocate" in html and "63%" not in html
+    assert "Reported CPU load" in html and "RAM unavailable to allocate" in html and "63%" not in html
     assert "not process use" in html
     assert "CPU usage" not in html and "RAM usage" not in html and "Memory used" not in html
     assert "Swap in use 10%" in html

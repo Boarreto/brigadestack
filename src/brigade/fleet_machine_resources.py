@@ -9,9 +9,8 @@ Meaning of each reading (all are node-reported fractions in 0 to 1):
 
 * CPU ``load``: CPU busy share over about one second on Linux, or one-minute
   load average divided by CPU count (capped at 1) when sampling is unavailable.
-  The Hub does not store which of the two it received. The card uses the name the
-  Capacity page already gives the same value, "CPU utilization", and its note
-  states the fallback.
+  The Hub does not store which of the two it received, so the card is named
+  "Reported CPU load", which covers both bases, and its note states the fallback.
 * RAM ``memory_pressure``: ``1 - MemAvailable / MemTotal``, the share of RAM not
   available to allocate. It is not process memory use, and a missing reading
   shows as "No reading", never as a percentage.
@@ -252,10 +251,10 @@ def render_panel(resources: MachineResources | None) -> str:
     cards = []
     cpu_note = "Node-reported, 0 to 100%. A busy share, or load average per CPU when sampling is unavailable."
     cards.append(
-        _card("cpu", "CPU utilization", _percent(reading.cpu), cpu_note, bar=reading.cpu)
+        _card("cpu", "Reported CPU load", _percent(reading.cpu), cpu_note, bar=reading.cpu)
         if fresh and reading.cpu is not None
         else _card(
-            "cpu", "CPU utilization", absent, gaps.get("cpu", "") if fresh else _withheld(reading), tone="unknown"
+            "cpu", "Reported CPU load", absent, gaps.get("cpu", "") if fresh else _withheld(reading), tone="unknown"
         )
     )
     swap = (
