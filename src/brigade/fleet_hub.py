@@ -313,6 +313,7 @@ _ADDITIVE_COLUMNS = (
 )
 _ADDITIVE_INDEXES = (
     ("claims_owner_expiry", "CREATE INDEX IF NOT EXISTS claims_owner_expiry ON claims (owner_node, expires_at)"),
+    ("events_node_received", "CREATE INDEX IF NOT EXISTS events_node_received ON events (node_id, received_at)"),
     *SESSION_INDEXES,
 )
 

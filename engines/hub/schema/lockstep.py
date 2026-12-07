@@ -143,6 +143,7 @@ def matches_table(actual: dict, variant: dict) -> bool:
         fleet_hub_status_projection.PAGE_INDEX,
         fleet_hub_status_projection.RECEIPT_INDEX,
         fleet_hub_status_projection.WINNER_INDEX,
+        "events_node_received",
     ):
         if name not in actual["indexes"]:
             indexes.pop(name, None)
@@ -363,6 +364,17 @@ def databases(directory: Path):
     with closing(fleet_hub.init_db(status_after_path)) as conn:
         assert conn.execute("SELECT * FROM fleet_latest_status").fetchall() == []
         yield "status-after-projection", conn
+    # Rust can start before Python repairs the v51 receipt index.
+    receipt_path = directory / "events-before-node-received.db"
+    with closing(fleet_hub.init_db(receipt_path)) as conn:
+        conn.execute("DROP INDEX events_node_received")
+        yield "events-before-node-received", conn
+    receipt_after_path = directory / "events-after-node-received.db"
+    with closing(sqlite3.connect(receipt_path)) as before, closing(sqlite3.connect(receipt_after_path)) as after:
+        before.backup(after)
+    with closing(fleet_hub.init_db(receipt_after_path)) as conn:
+        assert [row[2] for row in conn.execute("PRAGMA index_info(events_node_received)")] == ["node_id", "received_at"]
+        yield "events-after-node-received", conn
     # An older v51 projection may still have the computed receipt index.
     with closing(fleet_hub.init_db(directory / "status-before-active-index-removal.db")) as conn:
         conn.execute(
@@ -457,7 +469,7 @@ def generate(directory: Path) -> dict:
     required["optional"]["tables"][ROSTER_TABLE] = roster
     variants = {}
     for source, actual in snapshots.items():
-        if source == ROSTER_COMPAT_FIXTURE.stem:
+        if source in {ROSTER_COMPAT_FIXTURE.stem, "events-before-node-received"}:
             continue
         for name, table in actual["tables"].items():
             values = variants.setdefault(name, [])

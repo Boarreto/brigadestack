@@ -224,6 +224,7 @@ fn matches_table(snapshot: &Value, variant: &Value) -> bool {
         "fleet_latest_status_page",
         "fleet_latest_status_received",
         "events_status_winner",
+        "events_node_received",
     ] {
         if snapshot["indexes"].get(name).is_none() {
             expected["indexes"].as_object_mut().unwrap().remove(name);

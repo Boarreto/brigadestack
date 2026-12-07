@@ -1054,15 +1054,17 @@ def octopool_observation_from_snapshot(raw: object) -> OctopoolObservation | Non
 
 
 def fetch_last_heard(conn: sqlite3.Connection, node_ids: Sequence[str]) -> dict[str, str]:
-    ids = sorted(set(node_ids))
-    if not ids:
-        return {}
-    placeholders = ",".join("?" for _ in ids)
-    rows = conn.execute(
-        f"SELECT node_id, MAX(received_at) FROM events WHERE node_id IN ({placeholders}) GROUP BY node_id",
-        ids,
-    ).fetchall()
-    return {row[0]: row[1] for row in rows}
+    # Seek the end of each node's receipt range in events_node_received.
+    # A run's highest sequence can have arrived before an older event.
+    last_heard = {}
+    for node_id in sorted(set(node_ids)):
+        row = conn.execute(
+            "SELECT received_at FROM events WHERE node_id = ? ORDER BY received_at DESC LIMIT 1",
+            (node_id,),
+        ).fetchone()
+        if row is not None:
+            last_heard[node_id] = row[0]
+    return last_heard
 
 
 def fetch_interactive_sessions(conn: sqlite3.Connection, *, now: datetime) -> list[dict[str, object]]:
