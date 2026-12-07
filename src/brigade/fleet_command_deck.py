@@ -485,6 +485,8 @@ class DeckView:
     octopool_observation: OctopoolObservation | Mapping[str, object] | None = None
     session_breakdown: Mapping[str, tuple[tuple[str, int, int, int], ...]] = field(default_factory=dict)
     machine_pressure: Mapping[str, tuple[float | None, float | None]] = field(default_factory=dict)
+    # node id -> (T3 observer last success stamp, reason its session count is not trusted or None).
+    session_observers: Mapping[str, tuple[str | None, str | None]] = field(default_factory=dict)
 
 
 def resolve_config_path(flag_value: str | Path | None, environ: Mapping[str, str]) -> Path | None:

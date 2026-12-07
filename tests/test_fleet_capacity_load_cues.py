@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import json
 import re
+import threading
+from contextlib import closing
 from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
+import pytest
+
+from brigade import fleet_admin_explorer as explorer
 from brigade import fleet_admin_pages as pages
 from brigade import fleet_deck_overview as overview
 from brigade import fleet_deck_pages_http as http
+from brigade import fleet_hub, fleet_hub_policy, fleet_hub_sessions
 from brigade.fleet_t3_unknown import T3_UNKNOWN_LABELS
+from tests.test_fleet_dashboard import _bearer, _request
+from tests.test_fleet_routing import NODE_CLOUD, NODE_LINUX, NODE_LINUX_2, _document, _observe, _t3_health
 from tests.test_fleet_deck_overview import NODE_A, NODE_B, NODE_C, NOW, _machine, _plane, _station, _stamp, _view
 
 NODE_IDLE = "44444444-4444-4444-8444-444444444444"
@@ -123,3 +133,180 @@ def test_session_observer_gap_reads_unknown_not_zero_sessions():
     view = replace(view, control_plane=replace(view.control_plane, machines=machines))
     page = pages.render_capacity(view, NOW, nonce="n", worklore_enabled=False, query=f"selected={NODE_IDLE}")
     assert "Agent sessions</dt><dd>unknown (session observer not reporting)</dd>" in page
+
+
+# --- Paired authenticated GETs against a seeded Hub ---------------------------------------------------
+# The Deck view, including machine_pressure and the session observers, comes from the live projection.
+
+TOKEN = "test-token-12345"
+NODE_OBSERVER_STALE = "66666666-6666-4666-8666-666666666666"
+NODE_NO_MACHINE = "77777777-7777-4777-8777-777777777777"
+STALE_OBSERVER_AGE = 3600
+
+
+def _session(conn, node: str, session_id: str, harness: str) -> None:
+    status, payload = fleet_hub_sessions.handle_session(
+        conn,
+        {
+            "action": "upsert",
+            "node_id": node,
+            "harness": harness,
+            "session_id": session_id,
+            "repo_identity": "github.com/example/project",
+            "identity_scope": "fleet",
+            "repo_label": "project",
+            "checkout_path": "/repos/project",
+            "branch": "main",
+            "dirty_paths": [],
+            "dirty_truncated": False,
+            "ttl_seconds": 900,
+        },
+        caller_node=None,
+    )
+    assert status == 200, payload
+
+
+@pytest.fixture()
+def seeded_hub(tmp_path):
+    yield from serve_seeded_hub(tmp_path)
+
+
+def serve_seeded_hub(tmp_path):
+    """A disposable Hub with the paired-read fixture seeded through its own write paths."""
+    stations = [
+        {"node_id": NODE_LINUX, "name": "linux-a", "capacity": 10},
+        {"node_id": NODE_LINUX_2, "name": "linux-stale", "capacity": 8},
+        {"node_id": NODE_NO_MACHINE, "name": "linux-unknown", "capacity": 4},
+        {"node_id": NODE_CLOUD, "name": "linux-idle", "capacity": 6},
+        {"node_id": NODE_OBSERVER_STALE, "name": "linux-observer", "capacity": 5},
+    ]
+    config = tmp_path / "deck.json"
+    config.write_text(json.dumps({"stations": stations}), encoding="utf-8")
+    db = tmp_path / "hub" / "fleet.db"
+    server = fleet_hub.make_server("127.0.0.1", 0, db, TOKEN, allow_admin_writes=True, deck_config_path=config)
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    try:
+        with closing(fleet_hub.open_db(db)) as conn:
+            document = _document()
+            document["routing"]["agent_session_weight"] = 0.5
+            machines = document["machines"]
+            machines["worker-linux-1"]["concurrency"] = 10
+            machines["worker-linux-2"]["concurrency"] = 8
+            machines["worker-cloud-1"]["concurrency"] = 6
+            machines["worker-linux-3"] = {
+                "os": "linux",
+                "capabilities": ["general"],
+                "priority": 5,
+                "concurrency": 5,
+                "node_id": NODE_OBSERVER_STALE,
+            }
+            fleet_hub_policy.save_policy(conn, document, expected_version=1, actor="operator", reason="load cues")
+            for node, label in ((s["node_id"], s["name"]) for s in stations):
+                fleet_hub.add_node(conn, node, label)
+            now = datetime.now(timezone.utc)
+            _observe(conn, NODE_LINUX, load=0.42)
+            _observe(conn, NODE_LINUX_2, load=0.91, observed_at=(now - timedelta(hours=2)).isoformat())
+            _observe(conn, NODE_CLOUD, load=0.03)
+            _observe(conn, NODE_OBSERVER_STALE, load=0.10)
+            for node in (NODE_LINUX, NODE_LINUX_2, NODE_CLOUD):
+                _t3_health(conn, node, 0)
+            _t3_health(conn, NODE_OBSERVER_STALE, STALE_OBSERVER_AGE)
+            # 4 T3 threads and 14 standalone reports: (4 + 0.5 * 14) / 10 slots = 110% placement session load.
+            for index in range(4):
+                _session(conn, NODE_LINUX, f"thread-{index}", "t3")
+            for index in range(14):
+                _session(conn, NODE_LINUX, f"standalone-{index}", "claude")
+            for index in range(3):
+                _session(conn, NODE_OBSERVER_STALE, f"orphan-{index}", "claude")
+            observer_stamp = conn.execute(
+                "SELECT last_success_at FROM fleet_t3_observations WHERE node_id = ?", (NODE_OBSERVER_STALE,)
+            ).fetchone()[0]
+        yield ("127.0.0.1", server.server_address[1], db), observer_stamp
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def _get(hub, path: str) -> str:
+    status, _headers, text = _request(hub, "GET", path, headers=_bearer())
+    assert status == 200, text
+    return text
+
+
+def _overview_row(page: str, label: str) -> str:
+    chunks = page.split('<div class="overview-machine-row">')[1:]
+    row = next(chunk for chunk in chunks if f">{label}</a>" in chunk)
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", row.split('<div class="overview-machine-row">')[0])).strip()
+
+
+def _detail(page: str, label: str, node: str) -> str | None:
+    """A field of the machine's own detail article; every machine's article is in the page."""
+    start = page.index(f'id="{explorer.anchor(node)}"')
+    article = page[start : page.index("</article>", start)]
+    match = re.search(rf"<dt>{re.escape(label)}</dt><dd>([^<]*)</dd>", article)
+    return match.group(1) if match else None
+
+
+def test_paired_overview_and_capacity_gets_agree_on_the_seeded_machine(seeded_hub):
+    hub, _ = seeded_hub
+    overview_page = _get(hub, "/deck")
+    capacity = _get(hub, "/deck/capacity")
+    selected = _get(hub, f"/deck/capacity?selected={NODE_LINUX}")
+
+    # The real projection, not a substituted DeckView, supplied the placement signal.
+    reason = "Busy because: placement session load 110%"
+    assert reason in _overview_row(overview_page, "linux-a")
+    assert reason in re.sub(r"\s+", " ", _row(capacity, "linux-a"))
+    assert _detail(selected, "Busy reason", NODE_LINUX) == "placement session load 110%"
+    assert _detail(selected, "CPU utilization", NODE_LINUX) == "42%"
+    assert _detail(selected, "Placement session load", NODE_LINUX) == "110% of configured slots (at or over capacity)"
+    assert _detail(selected, "Agent sessions", NODE_LINUX) == "18"
+    assert _detail(selected, "Managed runs", NODE_LINUX) == "0 of 10 configured slots"
+    assert _detail(selected, "Configured slots", NODE_LINUX) == "10"
+    assert "CPU 42%" not in overview_page  # Below the busy threshold: the Overview does not call it a cause.
+
+    # Green and amber cues: blue CPU bar at 42, amber placement bar pinned at 100 with its true value in the label,
+    # an honest 0/10 managed bar, and no bar drawn from configured slots.
+    bars = _bars(capacity, "linux-a")
+    assert 'value="42" max="100" aria-label="CPU utilization 42%"' in bars[0]
+    assert 'class="load-bar load-bar--high" value="100" max="100" aria-label="Placement session load 110%"' in bars[1]
+    assert 'value="0" max="10" aria-label="Managed runs"' in bars[2]
+    assert "capacity-bar" not in capacity
+
+
+def test_paired_gets_report_stale_unknown_and_idle_machines(seeded_hub):
+    hub, _ = seeded_hub
+    overview_page = _get(hub, "/deck")
+    capacity = _get(hub, "/deck/capacity")
+
+    stale = _get(hub, f"/deck/capacity?selected={NODE_LINUX_2}")
+    assert _detail(stale, "CPU utilization", NODE_LINUX_2) == "not current (stale telemetry)"
+    assert "91%" not in stale and "Busy because" not in _overview_row(overview_page, "linux-stale")
+    assert _bars(capacity, "linux-stale") == ['<progress value="0" max="8" aria-label="Managed runs">']
+
+    unknown = _get(hub, f"/deck/capacity?selected={NODE_NO_MACHINE}")
+    assert _detail(unknown, "CPU utilization", NODE_NO_MACHINE) == "unknown (no telemetry)"
+    assert _detail(unknown, "Placement session load", NODE_NO_MACHINE) == "unknown (no telemetry)"
+    assert len(_bars(capacity, "linux-unknown")) == 1
+
+    idle = _get(hub, f"/deck/capacity?selected={NODE_CLOUD}")
+    assert _detail(idle, "CPU utilization", NODE_CLOUD) == "3%"
+    assert _detail(idle, "Placement session load", NODE_CLOUD) == "0% of configured slots"
+    assert _detail(idle, "Busy reason", NODE_CLOUD) is None
+    assert "Busy because" not in _overview_row(overview_page, "linux-idle")
+    assert "load-bar--high" not in _row(capacity, "linux-idle")
+
+
+def test_session_count_from_a_stale_observer_is_guarded_with_its_source(seeded_hub):
+    hub, stamp = seeded_hub
+    selected = _get(hub, f"/deck/capacity?selected={NODE_OBSERVER_STALE}")
+    text = f"unknown (T3 observer last succeeded {stamp}; 3 unexpired reports not trusted)"
+    assert _detail(selected, "Agent sessions", NODE_OBSERVER_STALE) == text
+    assert _detail(selected, "Placement session load", NODE_OBSERVER_STALE) == "unknown (no session count)"
+    assert f"hub session reports; T3 observer last succeeded {stamp}" in selected
+    # The Overview applies the same guard rather than showing the three unexpired rows as a count.
+    row = _overview_row(_get(hub, "/deck"), "linux-observer")
+    assert "Agent sessions unknown" in row and stamp in row
+    assert "Agent sessions 3" not in row

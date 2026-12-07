@@ -17,7 +17,7 @@ import math
 import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from . import fleet_hub_policy
 from .fleet_hub import FleetHubError, FleetHubForbidden
@@ -197,6 +197,27 @@ def sessions_unknown_reason(health: tuple[set[str], set[str]] | None, node_id: s
     if node_id not in health[0]:
         return T3_HEALTH_MISSING
     return None
+
+
+def observer_reports(
+    conn: sqlite3.Connection, node_ids: Iterable[str], now: datetime | None = None, ttl: int = STALE_AFTER_SECONDS
+) -> dict[str, tuple[str | None, str | None]]:
+    """Pure read: node id to (last observer success stamp, unknown reason) for the Deck's session counts.
+
+    The reason is ``sessions_unknown_reason`` over the same ``classify_nodes`` read placement uses, so the
+    Deck and placement can never disagree on whether a node's count is trusted. The stamp is the stored
+    last success, or None for a node that never succeeded. Never writes.
+    """
+    moment = now or _now()
+    health = classify_nodes(conn, moment, ttl)
+    stamps: dict[str, str] = {}
+    try:
+        for node_id, last_success in conn.execute("SELECT node_id, last_success_at FROM fleet_t3_observations"):
+            if isinstance(last_success, str):
+                stamps[str(node_id)] = last_success
+    except sqlite3.Error:
+        pass
+    return {node: (stamps.get(node), sessions_unknown_reason(health, node)) for node in node_ids}
 
 
 def memory_by_node(

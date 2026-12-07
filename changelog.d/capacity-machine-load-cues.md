@@ -1,2 +1,3 @@
 - Fleet Hub Capacity Machines separates CPU utilization, placement session load (which can pass 100% of configured slots), agent sessions and managed runs, and drops the always-full green bar that made configured slots look like usage.
 - Stale or offline machines show "not current" for CPU and placement load instead of their last reading, and a load with no measurement draws no bar.
+- Capacity shows the Overview's "Busy because" reason for a machine, and an agent session count from a stale T3 observer reads as unknown with the observer's last success time instead of as a count, on both Overview and Capacity.
