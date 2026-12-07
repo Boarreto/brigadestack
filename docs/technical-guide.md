@@ -1861,7 +1861,9 @@ When `.brigade/code-graph/code-graph.db` is present, `brigade run` can attach bo
 
 ### Code-graph delta receipts
 
-Work verification and non-read-only agent runs can also record a brigade-code-graph delta receipt. Brigade syncs the graph, takes a SQLite backup of `.brigade/code-graph/code-graph.db`, runs the work, syncs again, then normally takes an after snapshot and diffs the two snapshots. It writes `graph-delta.json` and stores a compact `code_graph_delta` in the receipt or run artifacts.
+Work verification and non-read-only agent runs can also record a brigade-code-graph delta receipt. Brigade syncs the graph, takes a SQLite backup of `.brigade/code-graph/code-graph.db`, and runs the work. The usual after-state capture syncs the graph, takes an after snapshot, and diffs the two snapshots. Brigade writes `graph-delta.json` and stores a compact `code_graph_delta` in the receipt or run artifacts.
+
+When `brigade work verify run` has a fresh baseline, matching Git tree fingerprints, and unchanged external ignore rules, it records `delta_source: "tree_unchanged"` with zero graph counts. It skips the second sync, digest probe, snapshot, and diff. The receipt still hashes the sidecar. The baseline snapshot preserves the pre-command graph when the tree or ignore rules change or either observation is unavailable.
 
 On Windows, `windows_foreground_sync` in the receipt and sidecar records the foreground sync decision. `enabled` means the selected managed engine has the writer lock fix. `deferred_engine_older` means the recorded release predates the fix. `deferred_engine_unknown` means Brigade could not verify the executable and release, and `deferred_override` means an executable override is configured. The doctor report shows the same decision. A timed-out foreground sync can request a background refresh so a later verify can use the updated index.
 

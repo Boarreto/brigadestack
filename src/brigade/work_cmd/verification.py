@@ -1457,25 +1457,6 @@ def _write_verify_markdown(run_dir: Path, receipt: dict[str, Any]) -> None:
     (run_dir / "summary.md").write_text("\n".join(lines) + "\n")
 
 
-def _git_with_index(target: Path, index_file: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    env = {**os.environ, "GIT_INDEX_FILE": str(index_file)}
-    try:
-        return subprocess.run(
-            ["git", "-C", str(target), *args],
-            check=False,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            stdin=subprocess.DEVNULL,
-            timeout=30,
-            env=env,
-        )
-    except subprocess.TimeoutExpired as exc:
-        return subprocess.CompletedProcess(exc.cmd, 124, stdout="", stderr=f"git timed out after {exc.timeout:g}s")
-    except OSError:
-        return subprocess.CompletedProcess(["git"], 127, stdout="", stderr="git unavailable")
-
-
 def _run_verify_commands(
     target: Path,
     commands: list[str | list[str]],
@@ -1499,6 +1480,7 @@ def _run_verify_commands(
     command_env = batch_receipt.command_env if batch_receipt else None
     receipt: dict[str, Any] | None = None
     graph_delta_before: dict[str, Any] | None = None
+    facts: verify_manifest_git.VerifyGitFacts | None = None
     rc = 0
     canceled = False
     try:
@@ -1546,6 +1528,7 @@ def _run_verify_commands(
                     snapshot_timeout=graph_capture_timeout,
                     defer_sync=True,
                     digest_shortcut=True,
+                    tree_shortcut=True,
                 )
         except KeyboardInterrupt:
             canceled = True
@@ -1640,8 +1623,19 @@ def _run_verify_commands(
             rc = verify_runtime._VERIFY_CANCELED_RC
             _cancel_verify_graph(receipt, run_dir)
         elif batch_receipt is None:
+            facts = after_command() if after_command is not None else verify_manifest_git.VerifyGitFacts(target)
+            tree_unchanged = False
+            if graph_delta_before and graph_delta_before.get("stale_graph_used") is False:
+                before_tree = receipt.get("tree_fingerprint")
+                with suppress(OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                    tree_unchanged = before_tree is not None and facts.tree[0] == before_tree
             receipt["code_graph_delta"] = code_graph_delta.capture_after_and_diff(
-                target, run_dir, graph_delta_before, timeout=graph_capture_timeout, sync_timeout=code_graph_timeout
+                target,
+                run_dir,
+                graph_delta_before,
+                timeout=graph_capture_timeout,
+                sync_timeout=code_graph_timeout,
+                tree_unchanged=tree_unchanged,
             )
     except KeyboardInterrupt:
         if receipt is None:
@@ -1669,7 +1663,7 @@ def _run_verify_commands(
                 rc=rc,
                 canceled=canceled,
                 manifest=manifest,
-                facts=after_command() if batch_receipt is None and after_command is not None else None,
+                facts=facts if facts is not None else after_command() if after_command is not None else None,
             )
     assert receipt is not None
     return receipt, rc

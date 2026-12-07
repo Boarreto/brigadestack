@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from . import code_graph_background, code_references, component_bins, engine_paths, proc
+from . import code_graph_background, code_references, component_bins, engine_paths, handoff_worktrees, proc
 
 SNAPSHOT_NAME = "code-graph-before.db"
 SNAPSHOT_AFTER_NAME = "code-graph-after.db"
@@ -66,6 +67,7 @@ def capture_before(
     snapshot_timeout: float | None = None,
     defer_sync: bool = False,
     digest_shortcut: bool = False,
+    tree_shortcut: bool = False,
 ) -> dict[str, Any]:
     """Sync and snapshot the index, retaining a stale baseline when possible."""
     details: dict[str, Any] = {}
@@ -89,6 +91,8 @@ def capture_before(
             }
         )
         defer_windows = policy not in (None, "enabled")
+        if tree_shortcut and not defer_windows:
+            details["_ignore_policy"] = _ignore_policy_signature(target)
         sync_budget = timeout
         if defer_windows:
             refresh = code_graph_background.status_or_start(target, db_path, binary, initial_wait=backup_budget)
@@ -202,6 +206,28 @@ def capture_before(
         return _status("capture_failed", f"code graph delta unavailable: {type(exc).__name__}: {exc}", **details)
 
 
+def _ignore_policy_signature(target: Path) -> tuple[Path, tuple[tuple[int, ...] | None, ...]] | None:
+    """Observe ignore rules outside the verification tree, without reading their contents."""
+    try:
+        git_dir = handoff_worktrees.git_common_dir(target)
+        if git_dir is None:
+            return None
+        paths = (git_dir / "info" / "exclude", *(root / ".gitignore" for root in (target, *target.parents)))
+        signatures: list[tuple[int, ...] | None] = []
+        for path in paths:
+            try:
+                info = path.stat()
+            except FileNotFoundError:
+                signatures.append(None)
+                continue
+            if not stat.S_ISREG(info.st_mode):
+                return None
+            signatures.append((info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns))
+        return git_dir, tuple(signatures)
+    except (OSError, UnicodeError, ValueError):
+        return None
+
+
 def _snapshot_signature(path: Path) -> tuple[int, ...] | None:
     try:
         stat = path.stat()
@@ -292,6 +318,7 @@ def capture_after_and_diff(
     *,
     timeout: float = 10.0,
     sync_timeout: float | None = None,
+    tree_unchanged: bool = False,
 ) -> dict[str, Any]:
     """Sync after verification, diff against the snapshot, write sidecar when available."""
     try:
@@ -326,6 +353,15 @@ def capture_after_and_diff(
 
         db_path = Path(str(before.get("db_path") or engine_paths.code_graph_db(target).path))
         snapshot_path = Path(str(before.get("before_snapshot_path") or run_dir / SNAPSHOT_NAME))
+        if (
+            tree_unchanged
+            and not defer_windows
+            and before.get("stale_graph_used") is False
+            and (ignore_policy := before.get("_ignore_policy")) is not None
+            and ignore_policy == _ignore_policy_signature(target)
+        ):
+            payload = _success_payload(target, db_path, snapshot_path, before, None, timeout, {}, tree_unchanged=True)
+            return _write_and_compact(run_dir, payload, snapshot_path=snapshot_path)
         # A live refresh owns the write path. Read the last committed index instead.
         refresh = (
             code_graph_background.status_or_start(target, db_path)
@@ -701,13 +737,14 @@ def _success_payload(
     after_snapshot_sha256: str | None = None,
     stale_after: bool = False,
     digest: dict[str, Any] | None = None,
+    tree_unchanged: bool = False,
 ) -> dict[str, Any]:
     changed_symbols = _changed_symbols(diff_payload)
     # graphtrail names its counts block "summary" (locked by the diff golden fixture).
     counts_value = diff_payload.get("summary")
     raw_counts = counts_value if isinstance(counts_value, dict) else {}
-    digest_metadata = {}
-    if digest is not None:
+    shortcut_metadata: dict[str, Any] = {}
+    if digest is not None or tree_unchanged:
         raw_counts = dict.fromkeys(
             (
                 "added_nodes",
@@ -720,7 +757,9 @@ def _success_payload(
             ),
             0,
         )
-        digest_metadata = {"delta_source": "digest_equal", "digest": digest}
+        shortcut_metadata["delta_source"] = "tree_unchanged" if tree_unchanged else "digest_equal"
+    if digest is not None:
+        shortcut_metadata["digest"] = digest
     edge_churn = _edge_churn(diff_payload)
     return {
         "ok": True,
@@ -747,7 +786,7 @@ def _success_payload(
         },
         "stale_graph_used": before.get("stale_graph_used") is True,
         **_capture_metadata(before),
-        **digest_metadata,
+        **shortcut_metadata,
     }
 
 

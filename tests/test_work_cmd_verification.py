@@ -2069,6 +2069,48 @@ def test_work_verify_graphtrail_delta_missing_binary_fails_open(tmp_path, capsys
     assert not (Path(receipt["path"]) / "graph-delta.json").exists()
 
 
+@pytest.mark.parametrize("change_exclude", [False, True])
+def test_work_verify_unchanged_tree_checks_graph_ignore_policy(tmp_path, capsys, monkeypatch, change_exclude):
+    _init_git_repo_with_head(tmp_path)
+    (tmp_path / "module.py").write_text("def removed_by_ignore(): pass\n")
+    subprocess.run(["git", "add", "module.py"], cwd=tmp_path, check=True)
+    subprocess.run(
+        ["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "track module"],
+        cwd=tmp_path,
+        check=True,
+    )
+    _seed_code_graph_db(tmp_path)
+    monkeypatch.setenv("BRIGADE_CODE_GRAPH_BIN", str(_write_fake_graphtrail(tmp_path)))
+
+    check = [sys.executable, "-V"]
+    if change_exclude:
+        check = [sys.executable, "-c", "from pathlib import Path; Path('.git/info/exclude').write_text('module.py\\n')"]
+    assert work_cmd.verify_run(target=tmp_path, commands=[check], json_output=True) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    delta = receipt["code_graph_delta"]
+    path = Path(delta["sidecar_path"])
+    sidecar = json.loads(path.read_text())
+
+    assert receipt["tree_fingerprint"] == receipt["tree_fingerprint_after"]
+    assert delta["status"] == "ok"
+    if change_exclude:
+        assert delta.get("delta_source") != "tree_unchanged"
+        assert sidecar["commands"]["after_sync"]["returncode"] == 0
+        assert sidecar["commands"]["diff"]["returncode"] == 0
+        return
+    assert delta["delta_source"] == sidecar["delta_source"] == "tree_unchanged"
+    assert delta["raw_counts"]["changed_nodes"] == 0
+    assert sidecar["commands"]["before_sync"]["returncode"] == 0
+    assert sidecar["commands"]["after_sync"] is None
+    assert sidecar["commands"]["diff"] is None
+    assert set(sidecar["snapshots"]) == {"before"}
+    assert "after" not in sidecar.get("digest_probe", {})
+    assert sidecar["attestations"]["after_snapshot_sha256"] is None
+    assert sidecar["snapshot_deleted"] is True
+    assert receipt["digests"]["logs"][path.name] == localio.file_sha256(path)
+    assert receipt["digests"]["receipt_sha256"] == localio.canonical_json_digest(receipt, exclude_keys={"digests"})
+
+
 def test_work_verify_graphtrail_delta_sidecar_digest_cleanup_and_summary(tmp_path, capsys, monkeypatch):
     _init_git_repo(tmp_path)
     graphtrail = _write_fake_graphtrail(tmp_path)
@@ -2119,7 +2161,8 @@ def test_work_verify_compact_delta_emits_exportable_code_references(tmp_path, ca
     )
     monkeypatch.setenv("BRIGADE_CODE_GRAPH_BIN", str(_write_fake_graphtrail(tmp_path)))
 
-    assert work_cmd.verify_run(target=tmp_path, commands=["python3 -c \"print('ok')\""], json_output=True) == 0
+    edit = [sys.executable, "-c", "from pathlib import Path; Path('new.py').touch()"]
+    assert work_cmd.verify_run(target=tmp_path, commands=[edit], json_output=True) == 0
     receipt = json.loads(capsys.readouterr().out)
     delta = receipt["code_graph_delta"]
     assert len(delta["code_reference_nodes"]) == 20
@@ -2418,7 +2461,8 @@ def test_work_verify_records_detached_launch_failure(tmp_path, capsys, monkeypat
     monkeypatch.setattr(code_graph_background, "_ignored_for_refresh", check_ignore)
     monkeypatch.setattr(proc, "spawn_detached", fail)
     monkeypatch.setattr(subprocess, "run", check_initial_budget)
-    assert work_cmd.verify_run(target=tmp_path, commands=[[sys.executable, "-V"]], json_output=True) == 0
+    edit = [sys.executable, "-c", "from pathlib import Path; Path('new.py').touch()"]
+    assert work_cmd.verify_run(target=tmp_path, commands=[edit], json_output=True) == 0
     delta = json.loads(capsys.readouterr().out)["code_graph_delta"]
     assert delta["status"] == ("sync_timed_out" if post_timeout else "ok")
     assert delta["background_refresh"]["status"] == "launch_failed"
@@ -2594,7 +2638,7 @@ def test_work_verify_graphtrail_delta_invalid_config_timeout_returns_2_without_o
 
 
 @pytest.mark.parametrize("usable_index", [False, True])
-def test_work_verify_graphtrail_delta_post_sync_timeout_after_successful_pre_sync(
+def test_work_verify_graph_delta_post_sync_timeout_after_successful_pre_sync(
     tmp_path, capsys, monkeypatch, usable_index
 ):
     if usable_index:
@@ -2618,10 +2662,11 @@ def test_work_verify_graphtrail_delta_post_sync_timeout_after_successful_pre_syn
 
     monkeypatch.setattr(code_graph_delta, "_backup_sqlite", backup_without_timeout)
 
+    edit = [sys.executable, "-c", "from pathlib import Path; Path('new.py').touch()"]
     assert (
         work_cmd.verify_run(
             target=tmp_path,
-            commands=["python3 -c \"print('ok')\""],
+            commands=[edit],
             code_graph_timeout=None if usable_index else _GRAPHTRAIL_TIGHT_TIMEOUT_SECONDS,
             json_output=True,
         )
