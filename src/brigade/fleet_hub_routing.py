@@ -20,6 +20,7 @@ from typing import Any, Callable, Mapping, Sequence
 from . import fleet_hub, fleet_hub_policy, fleet_policy, fleet_quota, fleet_status_sessions, task_roles
 from .fleet_center_links import validate_center_url
 from .fleet_hub import FleetHubConflict, FleetHubError, FleetHubForbidden
+from .fleet_machine_runners import store_samples
 from .fleet_hub_status import machine_center_urls, store_machine_center_url
 from .fleet_model_roster import canonical_json
 
@@ -314,7 +315,8 @@ def observe_machine(conn: sqlite3.Connection, body: Any, caller_node: str) -> di
     stamp = _parse_stamp(observed_at)
     if stamp is None:
         raise FleetHubError("fleet routing field 'observed_at' must be an ISO-8601 timestamp")
-    skew = (stamp - _now()).total_seconds()
+    now = _now()
+    skew = (stamp - now).total_seconds()
     if skew > MAX_FUTURE_SECONDS:
         raise FleetHubError("fleet routing field 'observed_at' is too far in the future")
     ttl = payload.get("ttl_seconds", fleet_policy.DEFAULT_TELEMETRY_TTL_SECONDS)
@@ -354,10 +356,10 @@ def observe_machine(conn: sqlite3.Connection, body: Any, caller_node: str) -> di
         opened = True
     try:
         existing = conn.execute(
-            "SELECT observed_at, load, status, usable_seats, credential_state, memory_pressure, swap_pressure FROM fleet_machine_telemetry WHERE node_id=?",
+            "SELECT observed_at, load, status, usable_seats, credential_state, memory_pressure, swap_pressure, observed_id FROM fleet_machine_telemetry WHERE node_id=?",
             (node_id,),
         ).fetchone()
-        ignored = False
+        ignored = same_instant = False
         stored_load = load
         if existing is not None:
             previous = _parse_stamp(existing[0])
@@ -373,7 +375,11 @@ def observe_machine(conn: sqlite3.Connection, body: Any, caller_node: str) -> di
                     or machine_center_urls(conn, {node_id}).get(node_id) != center_url
                 ):
                     raise FleetHubConflict("telemetry-conflict: same-instant snapshots for this node disagree")
+                same_instant = True
+                # Equivalent timestamp spellings must keep the attachment correlated.
+                observed_id = existing[7]
         if not ignored:
+            store_samples(conn, node_id, observed_id, payload.get("github_runners"), now=now, same_instant=same_instant)
             conn.execute(
                 "INSERT INTO fleet_machine_telemetry (node_id, machine, observed_at, ttl_seconds, status, load, "
                 "running, active_claims, usable_seats, credential_state, observed_id, updated_at, memory_pressure, swap_pressure) "
