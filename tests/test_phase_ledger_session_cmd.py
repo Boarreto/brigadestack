@@ -3098,3 +3098,105 @@ def test_phase_handoff_drafts_and_lints_memory_handoff(tmp_path, capsys):
     record = json.loads(capsys.readouterr().out)
     assert record["phase_handoffs"][-1]["lint"]["status"] == "passed"
     assert record["evidence_attachments"][-1]["handoff_paths"] == [payload["path"]]
+
+
+def _start_session_with_checkpoints(tmp_path, capsys, monkeypatch, summaries):
+    assert (
+        cli.main(
+            [
+                "work",
+                "phases",
+                "plan",
+                "--target",
+                str(tmp_path),
+                "--range",
+                "226-227",
+                "--title",
+                "Checkpoint",
+                "--goal",
+                "afk",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert (
+        cli.main(
+            [
+                "work",
+                "phases",
+                "session",
+                "start",
+                "--target",
+                str(tmp_path),
+                "--range",
+                "226-227",
+                "--goal",
+                "checkpoint session",
+                "--json",
+            ]
+        )
+        == 0
+    )
+    session = json.loads(capsys.readouterr().out)
+    checkpoint_ids = []
+    for index, summary in enumerate(summaries):
+        created_at = datetime(2026, 1, 1, tzinfo=timezone.utc) + timedelta(seconds=index)
+        monkeypatch.setattr(phases_cmd.session_lifecycle, "_now", lambda value=created_at: value)
+        assert (
+            cli.main(
+                [
+                    "work",
+                    "phases",
+                    "session",
+                    "checkpoint",
+                    session["session_id"],
+                    "--target",
+                    str(tmp_path),
+                    "--status",
+                    "blocked",
+                    "--summary",
+                    summary,
+                    "--json",
+                ]
+            )
+            == 0
+        )
+        checkpoint_ids.append(json.loads(capsys.readouterr().out)["checkpoint_id"])
+    return session, checkpoint_ids
+
+
+def test_phase_session_checkpoints_list_rejects_negative_limit(tmp_path, capsys, monkeypatch):
+    session, _checkpoint_ids = _start_session_with_checkpoints(
+        tmp_path, capsys, monkeypatch, ["First checkpoint.", "Second checkpoint."]
+    )
+    args = ["work", "phases", "session", "checkpoints", "list", "--target", str(tmp_path), "--limit", "-1"]
+
+    for flags in ([], ["--json"], ["--session", session["session_id"], "--json"]):
+        assert cli.main(args + flags) == 2
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "--limit" in captured.err
+
+
+def test_phase_session_checkpoints_list_zero_and_positive_limits(tmp_path, capsys, monkeypatch):
+    session, checkpoint_ids = _start_session_with_checkpoints(
+        tmp_path, capsys, monkeypatch, ["First checkpoint.", "Second checkpoint."]
+    )
+    args = ["work", "phases", "session", "checkpoints", "list", "--target", str(tmp_path), "--json"]
+
+    assert cli.main(args + ["--limit", "0"]) == 0
+    assert json.loads(capsys.readouterr().out)["checkpoints"] == []
+
+    assert cli.main(args + ["--limit", "1"]) == 0
+    newest = json.loads(capsys.readouterr().out)
+    assert [checkpoint["checkpoint_id"] for checkpoint in newest["checkpoints"]] == [checkpoint_ids[-1]]
+
+    assert cli.main(args + ["--limit", "1", "--session", session["session_id"]]) == 0
+    filtered = json.loads(capsys.readouterr().out)
+    assert filtered["session_id"] == session["session_id"]
+    assert [checkpoint["checkpoint_id"] for checkpoint in filtered["checkpoints"]] == [checkpoint_ids[-1]]
+
+    assert cli.main(args + ["--limit", "5"]) == 0
+    assert json.loads(capsys.readouterr().out)["checkpoint_count"] == 2

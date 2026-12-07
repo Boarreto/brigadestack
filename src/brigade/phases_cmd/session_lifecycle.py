@@ -197,6 +197,9 @@ def session_checkpoint(
 def session_checkpoint_list(
     *, target: Path, session_id: str | None = None, limit: int = 20, json_output: bool = False
 ) -> int:
+    if limit < 0:
+        print("error: --limit must be non-negative", file=sys.stderr)
+        return 2
     target = target.expanduser().resolve()
     checkpoints = list(reversed(constants._read_session_checkpoints(target)))
     if session_id:
