@@ -263,8 +263,8 @@ def health_from_reports(reports: Mapping[str, ObserverReport]) -> tuple[set[str]
     """The ``classify_nodes`` shape (fresh, stale) for nodes ``observer_reports`` already read.
 
     A node absent from ``reports`` is in neither set, which ``sessions_unknown_reason`` reads as
-    ``t3-health-missing``, exactly as it does for a node with no row. Callers must therefore pass reports
-    for every node whose reason they will ask about.
+    ``t3-health-missing``, exactly as it does for a node with no row. A caller that read only some nodes
+    must not present that reason for the others; the Deck relabels the machines it does not show.
     """
     fresh = {node for node, report in reports.items() if report.unknown_reason is None}
     stale = {node for node, report in reports.items() if report.unknown_reason == SESSIONS_UNKNOWN}

@@ -15,13 +15,14 @@ from brigade import fleet_admin_explorer as explorer
 from brigade import fleet_admin_pages as pages
 from brigade import fleet_deck_overview as overview
 from brigade import fleet_deck_pages_http as http
-from brigade import fleet_hub, fleet_hub_policy, fleet_hub_sessions
+from brigade import fleet_hub, fleet_hub_policy, fleet_hub_routing, fleet_hub_sessions
 from brigade.fleet_t3_unknown import T3_UNKNOWN_LABELS
 from tests.test_fleet_dashboard import _bearer, _request
 from tests.test_fleet_routing import (
     NODE_CLOUD,
     NODE_LINUX,
     NODE_LINUX_2,
+    CONTROLLER,
     NODE_WINDOWS,
     _document,
     _observe,
@@ -180,7 +181,7 @@ def seeded_hub(tmp_path):
     yield from serve_seeded_hub(tmp_path)
 
 
-def serve_seeded_hub(tmp_path, *, deck_slots: int = 10, weight: float = 0.5):
+def serve_seeded_hub(tmp_path, *, deck_slots: int = 10, weight: float = 0.5, observer_stale: bool = True):
     """A disposable Hub with the paired-read fixture seeded through its own write paths."""
     stations = [
         {"node_id": NODE_LINUX, "name": "linux-a", "capacity": deck_slots},
@@ -218,9 +219,12 @@ def serve_seeded_hub(tmp_path, *, deck_slots: int = 10, weight: float = 0.5):
             _observe(conn, NODE_LINUX_2, load=0.91, observed_at=(now - timedelta(hours=2)).isoformat())
             _observe(conn, NODE_CLOUD, load=0.03)
             _observe(conn, NODE_OBSERVER_STALE, load=0.10)
+            # Two policy-only machines: fresh telemetry, no observer row, and no Deck station.
+            _observe(conn, NODE_WINDOWS, load=0.20)
+            _observe(conn, CONTROLLER, load=0.20)
             for node in (NODE_LINUX, NODE_LINUX_2, NODE_CLOUD):
                 _t3_health(conn, node, 0)
-            _t3_health(conn, NODE_OBSERVER_STALE, STALE_OBSERVER_AGE)
+            _t3_health(conn, NODE_OBSERVER_STALE, STALE_OBSERVER_AGE if observer_stale else 0)
             # 4 T3 threads and 14 standalone reports: (4 + 0.5 * 14) / 10 slots = 110% placement session load.
             for index in range(4):
                 _session(conn, NODE_LINUX, f"thread-{index}", "t3")
@@ -389,7 +393,7 @@ NODE_UNRELATED = "88888888-8888-4888-8888-888888888888"
 def _snapshot_scenario(tmp_path, monkeypatch, *, snapshot: bool):
     """build_view with a writer committing after the session breakdown and before every observer read.
 
-    Returns (view, stale observer stamp, observer SQL, configured visible nodes, policy machine nodes).
+    Returns (view, next view, stale observer stamp, observer SQL, configured visible nodes).
     """
     from contextlib import nullcontext
 
@@ -420,10 +424,9 @@ def _snapshot_scenario(tmp_path, monkeypatch, *, snapshot: bool):
             view, _, _ = http.build_view(conn, config, datetime.now(timezone.utc))
             conn.set_trace_callback(None)
             monkeypatch.setattr(fleet_hub_sessions, "live_breakdown_by_node", real_breakdown)
-            policy_nodes = http._policy_machine_nodes(conn)
             later, _, _ = http.build_view(conn, config, datetime.now(timezone.utc))
             sql = [text for text in statements if "fleet_t3_observations" in text]
-            return view, later, stamp, sql, frozenset({NODE_LINUX, NODE_OBSERVER_STALE}), policy_nodes
+            return view, later, stamp, sql, frozenset({NODE_LINUX, NODE_OBSERVER_STALE})
     raise AssertionError("fixture did not yield")
 
 
@@ -435,7 +438,7 @@ def _assert_one_snapshot(view, stamp: str) -> None:
 
 
 def test_session_counts_trust_and_pressure_come_from_one_snapshot(tmp_path, monkeypatch):
-    view, later, stamp, _, visible, _ = _snapshot_scenario(tmp_path, monkeypatch, snapshot=True)
+    view, later, stamp, _, visible = _snapshot_scenario(tmp_path, monkeypatch, snapshot=True)
     _assert_one_snapshot(view, stamp)
     assert set(view.session_breakdown) <= visible and set(view.machine_pressure) <= visible
     assert set(view.session_observers) == visible
@@ -446,21 +449,76 @@ def test_session_counts_trust_and_pressure_come_from_one_snapshot(tmp_path, monk
 
 
 def test_disabling_the_outer_snapshot_breaks_the_stale_observer_contradiction(tmp_path, monkeypatch):
-    view, _, stamp, _, _, _ = _snapshot_scenario(tmp_path, monkeypatch, snapshot=False)
+    view, _, stamp, _, _ = _snapshot_scenario(tmp_path, monkeypatch, snapshot=False)
     with pytest.raises(AssertionError):
         _assert_one_snapshot(view, stamp)
 
 
-def test_observer_sql_is_one_query_scoped_to_configured_nodes(tmp_path, monkeypatch):
-    _, _, _, sql, visible, policy_nodes = _snapshot_scenario(tmp_path, monkeypatch, snapshot=True)
+def test_observer_sql_names_only_the_configured_stations(tmp_path, monkeypatch):
+    _, _, _, sql, visible = _snapshot_scenario(tmp_path, monkeypatch, snapshot=True)
     selects = [text for text in sql if text.lstrip().upper().startswith("SELECT")]
-    # Observed, not assumed: the routing projection no longer reads the table before the scoped read.
     assert len(selects) == 1, sql
     assert re.search(r"WHERE node_id IN \(", selects[0]), selects[0]
-    named = set(re.findall(r"'([0-9a-f-]{36})'", selects[0]))
-    assert named == visible | policy_nodes
+    assert set(re.findall(r"'([0-9a-f-]{36})'", selects[0])) == visible
     assert NODE_UNRELATED not in selects[0]
-    assert NODE_LINUX in named and NODE_OBSERVER_STALE in named
+
+
+DISPLAYED = (NODE_LINUX, NODE_LINUX_2, NODE_NO_MACHINE, NODE_CLOUD, NODE_OBSERVER_STALE)
+POLICY_ONLY = (NODE_WINDOWS, CONTROLLER)
+
+
+def _observer_selects(statements: list[str]) -> list[list[str]]:
+    return [
+        re.findall(r"'([0-9a-f-]{36})'", text)
+        for text in statements
+        if "fleet_t3_observations" in text and text.lstrip().upper().startswith("SELECT")
+    ]
+
+
+def test_every_authenticated_route_reads_observers_for_exactly_the_five_displayed_stations(tmp_path, monkeypatch):
+    from brigade import fleet_hub_http
+
+    statements: list[str] = []
+    real_open = fleet_hub_http.open_db
+
+    def traced(path):
+        conn = real_open(path)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(fleet_hub_http, "open_db", traced)
+    routes = ["/deck", "/deck/capacity", *(f"/deck/capacity?selected={node}" for node in DISPLAYED)]
+    for hub, _ in serve_seeded_hub(tmp_path):
+        recorded = {}
+        for route in routes:
+            statements.clear()
+            _get(hub, route)
+            recorded[route] = _observer_selects(statements)
+        for route, selects in recorded.items():
+            # One observer read per request, naming the five displayed stations and neither policy-only machine.
+            assert len(selects) == 1, (route, selects)
+            assert sorted(selects[0]) == sorted(DISPLAYED), (route, selects[0])
+            assert not set(selects[0]) & set(POLICY_ONLY), route
+
+
+def test_policy_only_machine_does_not_become_a_displayed_coverage_gap(tmp_path):
+    gap = "machine sessions (T3 observer)"
+    # Every displayed observer current: the two policy-only machines have telemetry but were never observed.
+    (tmp_path / "quiet").mkdir()
+    (tmp_path / "stale").mkdir()
+    for hub, _ in serve_seeded_hub(tmp_path / "quiet", observer_stale=False):
+        for route in ("/deck", "/deck/alerts", "/deck/capacity"):
+            assert gap not in _get(hub, route), route
+        with closing(fleet_hub.open_db(hub[2])) as conn:
+            view, _, _ = http.build_view(conn, _station_config(*DISPLAYED), datetime.now(timezone.utc))
+            reasons = {m.node_id: m.unused_reason for m in view.control_plane.machines}
+            assert {reasons[node] for node in POLICY_ONLY} == {http.OUTSIDE_DECK_VIEW}
+            # The ordinary routing projection still reads every observer and still says what it always said.
+            ordinary = {m["node_id"]: m["unused_reason"] for m in fleet_hub_routing.snapshot(conn)["machines"]}
+            assert {ordinary[node] for node in POLICY_ONLY} == {"t3-health-missing"}
+    # A displayed machine whose observer is stale is still a real gap.
+    for hub, _ in serve_seeded_hub(tmp_path / "stale"):
+        assert gap in _get(hub, "/deck/alerts")
 
 
 def test_capacity_evidence_explains_a_zero_when_neither_cpu_source_can_be_read(seeded_hub):

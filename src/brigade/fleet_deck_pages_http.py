@@ -12,6 +12,7 @@ from typing import Any
 from . import fleet_command_deck, fleet_hub as _hub, fleet_hub_routing, fleet_hub_sessions
 from . import fleet_hub_placement, fleet_hub_policy, fleet_policy, fleet_t3_health
 from .fleet_hub import FleetHubError
+from .fleet_t3_unknown import T3_UNKNOWN_LABELS
 
 CAPACITY_TABS = {
     "/deck/capacity": "capacity",
@@ -53,15 +54,25 @@ def control_plane_from_hub(conn: Any, **routing: Any) -> Any:
 _UNREAD: Any = object()
 
 
-def _policy_machine_nodes(conn: sqlite3.Connection) -> frozenset[str]:
-    """Node ids of the policy's machines; empty when the policy cannot be read (the projection then fails too)."""
-    try:
-        machines = fleet_hub_policy.current_policy(conn)["document"].get("machines") or {}
-    except (FleetHubError, sqlite3.Error, KeyError, ValueError, TypeError, AttributeError):
-        return frozenset()
-    return frozenset(
-        str(record["node_id"]) for record in machines.values() if isinstance(record, Mapping) and record.get("node_id")
+OUTSIDE_DECK_VIEW = "outside-deck-view"
+
+
+def _mark_outside_view(plane: Any, visible: Collection[str]) -> Any:
+    """Keep a policy machine the Deck does not show from reading as a T3 observer gap.
+
+    Its observer was intentionally not read, so the shared projection's "no observer row" reason for it says
+    nothing about the machine. Only that T3-derived reason is replaced; every other field and reason stays,
+    and the routing projection itself is unchanged for every other caller.
+    """
+    if plane is None:
+        return None
+    machines = tuple(
+        replace(machine, unused_reason=OUTSIDE_DECK_VIEW)
+        if machine.node_id not in visible and machine.unused_reason in T3_UNKNOWN_LABELS
+        else machine
+        for machine in plane.machines
     )
+    return replace(plane, machines=machines)
 
 
 def _machine_pressure(
@@ -131,12 +142,12 @@ def build_view(
     with nullcontext() if conn.in_transaction else fleet_hub_placement._read_snapshot(conn):
         breakdown = fleet_hub_sessions.live_breakdown_by_node(conn, now_epoch=now_epoch, node_ids=visible)
         session_counts = {node: sum(group[1] for group in groups) for node, groups in breakdown.items()}
-        # The routing projection lists every policy machine and asks each one whether its count is trusted, so
-        # the one observer read covers the configured Deck nodes and the policy's machines, and is handed to
-        # it. Without that the projection would scan the whole observer table a second time.
-        observed = visible | _policy_machine_nodes(conn)
-        observers = fleet_t3_health.observer_reports(conn, observed, now)
-        plane = control_plane_from_hub(conn, t3_health=fleet_t3_health.health_from_reports(observers))
+        # One observer read for exactly the stations the Deck delivers, handed to the routing projection so it
+        # does not scan the table again. Policy machines the Deck does not show are never read.
+        observers = fleet_t3_health.observer_reports(conn, visible, now)
+        plane = _mark_outside_view(
+            control_plane_from_hub(conn, t3_health=fleet_t3_health.health_from_reports(observers)), visible
+        )
         try:
             standalone: dict[str, int] | None = fleet_hub_sessions.count_standalone_by_node(
                 conn, now_epoch=now_epoch, node_ids=visible
