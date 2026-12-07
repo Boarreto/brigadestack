@@ -324,6 +324,35 @@ def test_unreadable_receipt_limits_reuse(
     assert result.get("reused_from") == (source["run_id"] if expect_reuse else None)
 
 
+@pytest.mark.parametrize("complete", [False, True], ids=["partial-legacy", "complete-legacy"])
+def test_partially_identified_receipt_blocks_interleaved_reuse(verify_target, complete):
+    command = ["true"]
+    assert verification.verify_run(target=verify_target, commands=[command]) == 0
+    source = verification._latest_verify_receipt(verify_target)
+    started = verification.helpers._now()
+    run_id = f"{started:%Y%m%d-%H%M%S}-work-verify-123456"
+    broken = verification.helpers._verify_runs_root(verify_target) / run_id
+    broken.mkdir()
+    records = [{"command": "echo unrelated"}]
+    if not complete:
+        records.append({"status": "failed", "exit_code": 1})
+    (broken / "receipt.json").write_text(
+        json.dumps(
+            {
+                "run_id": run_id,
+                "started_at": started.isoformat(),
+                "tree_fingerprint": source["tree_fingerprint"],
+                "status": "failed",
+                "commands": records,
+            }
+        )
+    )
+
+    assert verification.verify_run(target=verify_target, commands=[command]) == 0
+    result = verification._latest_verify_receipt(verify_target)
+    assert result.get("reused_from") == (source["run_id"] if complete else None)
+
+
 @pytest.mark.parametrize("legacy", [True, False], ids=["legacy-name", "cutoff-second"])
 def test_ambiguous_receipt_window_executes(verify_target, monkeypatch, legacy):
     from brigade.work_cmd import verify_argv_files

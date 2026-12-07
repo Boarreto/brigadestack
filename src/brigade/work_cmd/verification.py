@@ -1075,10 +1075,10 @@ def _receipt_planned_commands_identity(receipt: dict[str, Any]) -> list[str] | N
         return None
     display: list[str] = []
     for command in commands:
-        if isinstance(command, dict):
-            command_text = command.get("command")
-            if isinstance(command_text, str):
-                display.append(_normalize_command_identity(command_text))
+        command_text = command.get("command") if isinstance(command, dict) else None
+        if not isinstance(command_text, str) or not command_text.strip():
+            return None
+        display.append(_normalize_command_identity(command_text))
     return display or None
 
 
