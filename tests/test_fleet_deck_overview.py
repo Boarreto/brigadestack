@@ -1705,7 +1705,10 @@ def test_machine_row_orders_busy_inputs_by_load():
     plane = _plane([_machine("alpha", NODE_A, state="busy", load="0.96"), _machine("beta", NODE_B, load="0.03")])
     view = replace(view, control_plane=plane, machine_pressure={NODE_A: (0.81, 0.75), NODE_B: (0.26, 0)})
     html = pages.render_overview_machines(view, NOW)
-    assert "Busy because: reported CPU load 96%, memory 81%, placement session load 75%, node reports busy" in html
+    assert (
+        "Busy because: reported CPU load 96%, memory 81%, placement session load 75% of policy concurrency 10, node reports busy"
+        in html
+    )
     assert "reported CPU load 3%, memory 26%" in html
 
 

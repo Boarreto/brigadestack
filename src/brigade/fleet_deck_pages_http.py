@@ -37,20 +37,31 @@ def claims_from_rows(rows: Iterable[Mapping[str, Any]], now: datetime) -> list[f
     return claims
 
 
-def control_plane_from_hub(conn: Any) -> Any:
+def control_plane_from_hub(conn: Any, **routing: Any) -> Any:
     """Adapt the live routing snapshot for the Deck.
 
     Missing or unreadable projection stays unknown. This helper does not
     recompute routing or quota precedence.
     """
     try:
-        raw = fleet_hub_routing.control_plane_status(conn, include_center_links=True)
+        raw = fleet_hub_routing.control_plane_status(conn, include_center_links=True, **routing)
     except (FleetHubError, sqlite3.Error, KeyError, ValueError, TypeError):
         return None
     return fleet_command_deck.control_plane_from_snapshot(raw)
 
 
 _UNREAD: Any = object()
+
+
+def _policy_machine_nodes(conn: sqlite3.Connection) -> frozenset[str]:
+    """Node ids of the policy's machines; empty when the policy cannot be read (the projection then fails too)."""
+    try:
+        machines = fleet_hub_policy.current_policy(conn)["document"].get("machines") or {}
+    except (FleetHubError, sqlite3.Error, KeyError, ValueError, TypeError, AttributeError):
+        return frozenset()
+    return frozenset(
+        str(record["node_id"]) for record in machines.values() if isinstance(record, Mapping) and record.get("node_id")
+    )
 
 
 def _machine_pressure(
@@ -118,10 +129,14 @@ def build_view(
     # derived from both, all limited to the configured visible nodes: a writer between reads cannot make a
     # count and its trust disagree, and nothing fleet-wide is scanned.
     with nullcontext() if conn.in_transaction else fleet_hub_placement._read_snapshot(conn):
-        plane = control_plane_from_hub(conn)
         breakdown = fleet_hub_sessions.live_breakdown_by_node(conn, now_epoch=now_epoch, node_ids=visible)
         session_counts = {node: sum(group[1] for group in groups) for node, groups in breakdown.items()}
-        observers = fleet_t3_health.observer_reports(conn, visible, now)
+        # The routing projection lists every policy machine and asks each one whether its count is trusted, so
+        # the one observer read covers the configured Deck nodes and the policy's machines, and is handed to
+        # it. Without that the projection would scan the whole observer table a second time.
+        observed = visible | _policy_machine_nodes(conn)
+        observers = fleet_t3_health.observer_reports(conn, observed, now)
+        plane = control_plane_from_hub(conn, t3_health=fleet_t3_health.health_from_reports(observers))
         try:
             standalone: dict[str, int] | None = fleet_hub_sessions.count_standalone_by_node(
                 conn, now_epoch=now_epoch, node_ids=visible
@@ -163,7 +178,7 @@ def build_view(
         view,
         session_breakdown=breakdown,
         machine_pressure=machine_pressure,
-        session_observers={node: (report.last_success_at, report.unknown_reason) for node, report in observers.items()},
+        session_observers={node: (observers[node].last_success_at, observers[node].unknown_reason) for node in visible},
     )
     return view, live_runs, interactive_sessions
 

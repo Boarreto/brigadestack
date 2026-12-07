@@ -88,7 +88,8 @@ def test_overview_and_capacity_report_the_same_cpu_and_placement_load():
     capacity = _capacity(NODE_A)
 
     # Overview: its existing busy reason names the placement signal. CPU 42% is below the busy threshold.
-    assert "Busy because: placement session load 110%" in home and "reported CPU load 42%" not in home
+    assert "Busy because: placement session load 110% of policy concurrency 10" in home
+    assert "reported CPU load 42%" not in home
     # Capacity: separate named signals on both the list row and the selected machine.
     for page_text in (_row(capacity, "linux-a"), capacity):
         assert "Reported CPU load: 42%" in page_text or "Reported CPU load</dt><dd>42%" in page_text
@@ -264,10 +265,10 @@ def test_paired_overview_and_capacity_gets_agree_on_the_seeded_machine(seeded_hu
     selected = _get(hub, f"/deck/capacity?selected={NODE_LINUX}")
 
     # The real projection, not a substituted DeckView, supplied the placement signal.
-    reason = "Busy because: placement session load 110%"
+    reason = "Busy because: placement session load 110% of policy concurrency 10"
     assert reason in _overview_row(overview_page, "linux-a")
     assert reason in re.sub(r"\s+", " ", _row(capacity, "linux-a"))
-    assert _detail(selected, "Busy reason", NODE_LINUX) == "placement session load 110%"
+    assert _detail(selected, "Busy reason", NODE_LINUX) == "placement session load 110% of policy concurrency 10"
     assert _detail(selected, "Reported CPU load", NODE_LINUX) == "42%"
     assert _detail(selected, "Placement session load", NODE_LINUX) == "110% of policy concurrency 10 (at or over)"
     assert _detail(selected, "Agent sessions", NODE_LINUX) == "18"
@@ -325,6 +326,7 @@ def test_session_count_from_a_stale_observer_is_guarded_with_its_source(seeded_h
 def test_placement_denominator_is_policy_concurrency_not_deck_slots(tmp_path):
     # Policy concurrency 10 against 20 Deck slots: 110% is of 10, and the Deck's 20 is named apart.
     for hub, _ in serve_seeded_hub(tmp_path, deck_slots=20):
+        capacity = _get(hub, "/deck/capacity")
         selected = _get(hub, f"/deck/capacity?selected={NODE_LINUX}")
         home = _get(hub, "/deck")
         assert _detail(selected, "Policy concurrency", NODE_LINUX) == "10"
@@ -332,7 +334,11 @@ def test_placement_denominator_is_policy_concurrency_not_deck_slots(tmp_path):
         assert _detail(selected, "Managed runs", NODE_LINUX) == "0 of 20 configured slots"
         assert _detail(selected, "Placement session load", NODE_LINUX) == "110% of policy concurrency 10 (at or over)"
         assert "20 configured Deck slots" in _overview_row(home, "linux-a")
-        assert "Busy because: placement session load 110%" in _overview_row(home, "linux-a")
+        # The same shared reason on both authenticated routes names policy concurrency, not the 20 Deck slots.
+        reason = "Busy because: placement session load 110% of policy concurrency 10"
+        assert reason in _overview_row(home, "linux-a")
+        assert reason in re.sub(r"\s+", " ", _row(capacity, "linux-a"))
+        assert _detail(selected, "Busy reason", NODE_LINUX) == reason.removeprefix("Busy because: ")
 
 
 def test_valid_finite_huge_session_weight_renders_with_bounded_text(tmp_path):
@@ -347,7 +353,9 @@ def test_valid_finite_huge_session_weight_renders_with_bounded_text(tmp_path):
             'class="load-bar load-bar--high" value="100" max="100" aria-label="Placement session load &gt;999%"'
             in (_bars(capacity, "linux-a")[1])
         )
-        assert "Busy because: placement session load &gt;999%" in _overview_row(home, "linux-a")
+        assert "Busy because: placement session load &gt;999% of policy concurrency 10" in _overview_row(
+            home, "linux-a"
+        )
         assert "e+" not in capacity and not re.search(r"\d{12,}", _overview_row(home, "linux-a"))
 
 
@@ -375,58 +383,87 @@ def _station_config(*nodes: str) -> http.fleet_command_deck.DeckConfig:
     )
 
 
-def test_session_counts_trust_and_pressure_come_from_one_scoped_snapshot(tmp_path, monkeypatch):
-    from brigade import fleet_t3_health
+NODE_UNRELATED = "88888888-8888-4888-8888-888888888888"
 
-    seen: dict[str, object] = {}
-    real_observers = fleet_t3_health.observer_reports
-    real_standalone = fleet_hub_sessions.count_standalone_by_node
+
+def _snapshot_scenario(tmp_path, monkeypatch, *, snapshot: bool):
+    """build_view with a writer committing after the session breakdown and before every observer read.
+
+    Returns (view, stale observer stamp, observer SQL, configured visible nodes, policy machine nodes).
+    """
+    from contextlib import nullcontext
+
+    from brigade import fleet_hub_placement
+
     real_breakdown = fleet_hub_sessions.live_breakdown_by_node
 
     def breakdown(conn, **kwargs):
-        seen["breakdown_nodes"] = kwargs.get("node_ids")
-        return real_breakdown(conn, **kwargs)
-
-    def observers(conn, node_ids, *args, **kwargs):
-        seen["observer_nodes"] = frozenset(node_ids)
-        return real_observers(conn, node_ids, *args, **kwargs)
-
-    def standalone(conn, **kwargs):
-        seen["standalone_nodes"] = kwargs.get("node_ids")
-        result = real_standalone(conn, **kwargs)
-        # A writer commits between the reads: the observer recovers and five more reports arrive.
+        result = real_breakdown(conn, **kwargs)
+        # The observer recovers and five more reports arrive, after the counts were read.
         with closing(fleet_hub.open_db(db)) as writer:
             _t3_health(writer, NODE_OBSERVER_STALE, 0)
             for index in range(5):
                 _session(writer, NODE_OBSERVER_STALE, f"late-{index}", "claude")
         return result
 
-    monkeypatch.setattr(fleet_hub_sessions, "live_breakdown_by_node", breakdown)
-    monkeypatch.setattr(fleet_t3_health, "observer_reports", observers)
+    if not snapshot:
+        monkeypatch.setattr(fleet_hub_placement, "_read_snapshot", lambda _conn: nullcontext())
     for hub, stamp in serve_seeded_hub(tmp_path):
         db = hub[2]
         with closing(fleet_hub.open_db(db)) as conn:
-            _session(conn, NODE_WINDOWS, "not-visible", "claude")  # A node the Deck does not configure.
-            monkeypatch.setattr(fleet_hub_sessions, "count_standalone_by_node", standalone)
+            _t3_health(conn, NODE_UNRELATED, 0)  # A health row for a node nothing here configures.
+            _session(conn, NODE_WINDOWS, "not-visible", "claude")
+            monkeypatch.setattr(fleet_hub_sessions, "live_breakdown_by_node", breakdown)
+            statements: list[str] = []
+            conn.set_trace_callback(statements.append)
             config = _station_config(NODE_LINUX, NODE_OBSERVER_STALE)
             view, _, _ = http.build_view(conn, config, datetime.now(timezone.utc))
-            monkeypatch.setattr(fleet_hub_sessions, "count_standalone_by_node", real_standalone)
-
-            visible = frozenset({NODE_LINUX, NODE_OBSERVER_STALE})
-            assert seen["breakdown_nodes"] == seen["standalone_nodes"] == visible
-            assert seen["observer_nodes"] == visible
-            assert set(view.session_breakdown) <= visible and set(view.machine_pressure) <= visible
-            assert set(view.session_observers) == visible
-            # The count, its trust and the pressure all describe the snapshot taken before the writer ran.
-            observer = view.session_observers[NODE_OBSERVER_STALE]
-            assert observer == (stamp, "sessions-unknown")
-            assert view.machine_pressure[NODE_OBSERVER_STALE][1] is None
-            station = next(s for s in view.stations if s.station.node_id == NODE_OBSERVER_STALE)
-            assert station.sessions == 3
-
-            # The next read sees the writer's commit, consistently: trusted, counted and loaded.
+            conn.set_trace_callback(None)
+            monkeypatch.setattr(fleet_hub_sessions, "live_breakdown_by_node", real_breakdown)
+            policy_nodes = http._policy_machine_nodes(conn)
             later, _, _ = http.build_view(conn, config, datetime.now(timezone.utc))
-            assert later.session_observers[NODE_OBSERVER_STALE][1] is None
-            station = next(s for s in later.stations if s.station.node_id == NODE_OBSERVER_STALE)
-            assert station.sessions == 8
-            assert later.machine_pressure[NODE_OBSERVER_STALE][1] == pytest.approx(8 * 0.5 / 5)
+            sql = [text for text in statements if "fleet_t3_observations" in text]
+            return view, later, stamp, sql, frozenset({NODE_LINUX, NODE_OBSERVER_STALE}), policy_nodes
+    raise AssertionError("fixture did not yield")
+
+
+def _assert_one_snapshot(view, stamp: str) -> None:
+    """The count, its trust and the pressure all describe the state before the writer committed."""
+    assert view.session_observers[NODE_OBSERVER_STALE] == (stamp, "sessions-unknown")
+    assert view.machine_pressure[NODE_OBSERVER_STALE][1] is None
+    assert next(s for s in view.stations if s.station.node_id == NODE_OBSERVER_STALE).sessions == 3
+
+
+def test_session_counts_trust_and_pressure_come_from_one_snapshot(tmp_path, monkeypatch):
+    view, later, stamp, _, visible, _ = _snapshot_scenario(tmp_path, monkeypatch, snapshot=True)
+    _assert_one_snapshot(view, stamp)
+    assert set(view.session_breakdown) <= visible and set(view.machine_pressure) <= visible
+    assert set(view.session_observers) == visible
+    # The next read sees the writer's commit, consistently: trusted, counted and loaded.
+    assert later.session_observers[NODE_OBSERVER_STALE][1] is None
+    assert next(s for s in later.stations if s.station.node_id == NODE_OBSERVER_STALE).sessions == 8
+    assert later.machine_pressure[NODE_OBSERVER_STALE][1] == pytest.approx(8 * 0.5 / 5)
+
+
+def test_disabling_the_outer_snapshot_breaks_the_stale_observer_contradiction(tmp_path, monkeypatch):
+    view, _, stamp, _, _, _ = _snapshot_scenario(tmp_path, monkeypatch, snapshot=False)
+    with pytest.raises(AssertionError):
+        _assert_one_snapshot(view, stamp)
+
+
+def test_observer_sql_is_one_query_scoped_to_configured_nodes(tmp_path, monkeypatch):
+    _, _, _, sql, visible, policy_nodes = _snapshot_scenario(tmp_path, monkeypatch, snapshot=True)
+    selects = [text for text in sql if text.lstrip().upper().startswith("SELECT")]
+    # Observed, not assumed: the routing projection no longer reads the table before the scoped read.
+    assert len(selects) == 1, sql
+    assert re.search(r"WHERE node_id IN \(", selects[0]), selects[0]
+    named = set(re.findall(r"'([0-9a-f-]{36})'", selects[0]))
+    assert named == visible | policy_nodes
+    assert NODE_UNRELATED not in selects[0]
+    assert NODE_LINUX in named and NODE_OBSERVER_STALE in named
+
+
+def test_capacity_evidence_explains_a_zero_when_neither_cpu_source_can_be_read(seeded_hub):
+    hub, _ = seeded_hub
+    selected = _get(hub, f"/deck/capacity?selected={NODE_LINUX}")
+    assert "When it can read neither it reports 0, which shows here as 0%" in selected

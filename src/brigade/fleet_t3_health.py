@@ -259,6 +259,18 @@ def observer_reports(
     return reports
 
 
+def health_from_reports(reports: Mapping[str, ObserverReport]) -> tuple[set[str], set[str]]:
+    """The ``classify_nodes`` shape (fresh, stale) for nodes ``observer_reports`` already read.
+
+    A node absent from ``reports`` is in neither set, which ``sessions_unknown_reason`` reads as
+    ``t3-health-missing``, exactly as it does for a node with no row. Callers must therefore pass reports
+    for every node whose reason they will ask about.
+    """
+    fresh = {node for node, report in reports.items() if report.unknown_reason is None}
+    stale = {node for node, report in reports.items() if report.unknown_reason == SESSIONS_UNKNOWN}
+    return fresh, stale
+
+
 def memory_by_node(
     conn: sqlite3.Connection, now: datetime | None = None, ttl: int = STALE_AFTER_SECONDS
 ) -> dict[str, float] | None:

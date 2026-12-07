@@ -558,7 +558,8 @@ def render_capacity(
                         )
                         + "<p data-search-exclude>Usable for selected work: unknown. Configured slots do not confirm work eligibility.</p>"
                         + "<p data-search-exclude>Reported CPU load is the node publisher's CPU busy fraction, or its normalized "
-                        "one-minute load average when it cannot sample CPU. Placement session load is the hub's "
+                        "one-minute load average when it cannot sample CPU. When it can read neither it reports 0, "
+                        "which shows here as 0% and cannot be told from an idle machine. Placement session load is the hub's "
                         "weighted agent-session count over policy concurrency, which can differ from configured slots, "
                         "and can exceed 100%. Managed runs count brigade run jobs only. The reason code reports "
                         "slot occupancy, not CPU or session load.</p>"
@@ -652,7 +653,14 @@ def _overview_machine_load(
         if value is not None and math.isfinite(value)
     ]
     high = [(label, value) for label, value in inputs if value >= DEFAULT_THRESHOLD]
-    signals = [f"{label} {_percent(value)}" for label, value in sorted(high, key=lambda item: item[1], reverse=True)]
+    policy = machine.capacity if machine.capacity.isdigit() else "unknown"
+
+    def reading(label: str, value: float) -> str:
+        # The placement ratio is over the policy's concurrency, which is not the Deck's configured slots.
+        share = f" of policy concurrency {policy}" if label == "placement session load" else ""
+        return f"{label} {_percent(value)}{share}"
+
+    signals = [reading(label, value) for label, value in sorted(high, key=lambda item: item[1], reverse=True)]
     node_busy = machine.state == "busy" or machine.unused_reason == "machine-busy"
     if node_busy:
         signals.append("node reports busy")
