@@ -646,8 +646,9 @@ forward, since it recreates the projection on startup.
 sqlite3 -bail /var/lib/brigade/fleet-hub.db < engines/hub/schema/drop-status-projection.sql
 ```
 
-The script runs in one transaction and removes only derived schema objects.
-The journal and all writes committed since the upgrade stay in the database.
+The script runs in one transaction and removes the projection and its indexes
+as well as `events_node_received`. The journal and all writes committed since
+the upgrade stay in the database.
 Verify `/health` and `/status` after restarting. To roll forward again, use the
 same Rust-first order.
 

@@ -19211,35 +19211,6 @@
             "sql": "CREATE INDEX events_grokbot_run_seq ON events (run_id, sequence, received_at, digest) WHERE harness = 'grokbot'",
             "unique": 0
           },
-          "events_node_received": {
-            "columns": [
-              [
-                0,
-                "node_id",
-                0,
-                "BINARY",
-                1
-              ],
-              [
-                1,
-                "received_at",
-                0,
-                "BINARY",
-                1
-              ],
-              [
-                2,
-                null,
-                0,
-                "BINARY",
-                0
-              ]
-            ],
-            "origin": "c",
-            "partial": 0,
-            "sql": "CREATE INDEX events_node_received ON events (node_id, received_at)",
-            "unique": 0
-          },
           "events_received_at": {
             "columns": [
               [
