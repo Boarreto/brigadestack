@@ -53,7 +53,7 @@ def request_board(db, patch, *, query="", admin=True):
     if admin:
         handler.headers["Authorization"] = f"Bearer {TOKEN}"
     else:
-        patch.setattr(handler, "_cookie_authorized", lambda *, deadline: True)
+        patch.setattr(handler, "_cookie_authorized", lambda *, deadline=None: True)
     response = []
     patch.setattr(handler, "_send_html", lambda status, body, **_kwargs: response.append((status, body)))
     patch.setattr(handler, "_send_json", lambda status, body, **_kwargs: response.append((status, body)))
