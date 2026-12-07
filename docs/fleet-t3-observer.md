@@ -277,7 +277,13 @@ Placement reuses the routing candidate evaluator and adds three checks:
   The Linux telemetry
   publisher measures CPU utilization over about one second, counting I/O wait
   as idle. When CPU sampling is unavailable, `load` falls back to one-minute
-  load average divided by CPU count, capped at 1. The publisher can also report
+  load average divided by CPU count, capped at 1, and to 0 if even that cannot
+  be read. The Hub stores one number and cannot tell which source produced it,
+  so the Deck labels it "Reported CPU load", never CPU utilization. On the Deck,
+  a placement session load is a share of the machine's policy `concurrency`, not
+  of the Deck's configured slots, and the machine row names both. A session
+  count read while the machine's T3 observer is not current shows as unknown
+  with the observer's last success time. The publisher can also report
   `memory_pressure` (the fraction of RAM unavailable) and `swap_pressure`
   (the fraction of swap used). Swap pressure enters the maximum only when the
   publisher reports memory pressure of at least 0.80.

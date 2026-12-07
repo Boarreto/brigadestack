@@ -6,6 +6,7 @@ import json
 import re
 import sqlite3
 from pathlib import Path
+from collections.abc import Collection
 from typing import Any
 
 from . import fleet_hub
@@ -264,10 +265,23 @@ def count_live_by_node(conn: sqlite3.Connection, *, now_epoch: float) -> dict[st
     return {str(node_id): int(count) for node_id, count in rows}
 
 
+def _node_scope(column: str, node_ids: Collection[str] | None) -> tuple[str, tuple[str, ...]]:
+    """An optional ``AND <column> IN (...)`` clause and its parameters; None leaves the read fleet-wide."""
+    if node_ids is None:
+        return "", ()
+    nodes = tuple(sorted(node_ids))
+    return f"AND {column} IN ({','.join('?' * len(nodes))})", nodes
+
+
 def live_breakdown_by_node(
-    conn: sqlite3.Connection, *, now_epoch: float
+    conn: sqlite3.Connection, *, now_epoch: float, node_ids: Collection[str] | None = None
 ) -> dict[str, tuple[tuple[str, int, int, int], ...]]:
-    """Uncapped visible live counts by harness, including linked and cloud counts."""
+    """Uncapped visible live counts by harness, including linked and cloud counts.
+
+    ``node_ids`` limits the read to those nodes. A linked T3 thread only ever matches a provider row on
+    the same node, so a scoped count equals the fleet-wide count for the same nodes.
+    """
+    scope, scope_params = _node_scope("provider.node_id", node_ids)
     rows = conn.execute(
         f"""
         WITH visible AS (
@@ -278,9 +292,9 @@ def live_breakdown_by_node(
             WHERE observer.harness = 't3' AND observer.provider_link_json IS NOT NULL
             AND observer.state = 'active' AND observer.expires_at > ? AND {_PROVIDER_MATCH}
         )), SUM(cloud_context_json IS NOT NULL)
-        FROM visible AS provider GROUP BY node_id, harness ORDER BY node_id, harness
+        FROM visible AS provider WHERE 1 = 1 {scope} GROUP BY node_id, harness ORDER BY node_id, harness
         """,
-        (now_epoch, now_epoch, now_epoch, now_epoch),
+        (now_epoch, now_epoch, now_epoch, now_epoch, *scope_params),
     ).fetchall()
     by_node: dict[str, list[tuple[str, int, int, int]]] = {}
     for node, harness, count, linked, cloud in rows:
@@ -288,8 +302,11 @@ def live_breakdown_by_node(
     return {node: tuple(groups) for node, groups in by_node.items()}
 
 
-def count_standalone_by_node(conn: sqlite3.Connection, *, now_epoch: float) -> dict[str, int]:
-    """Count live agent reports that have no live T3 thread representing them."""
+def count_standalone_by_node(
+    conn: sqlite3.Connection, *, now_epoch: float, node_ids: Collection[str] | None = None
+) -> dict[str, int]:
+    """Count live agent reports that have no live T3 thread representing them. ``node_ids`` scopes the read."""
+    scope, scope_params = _node_scope("provider.node_id", node_ids)
     rows = conn.execute(
         f"""
         SELECT node_id, COUNT(*) FROM interactive_sessions AS provider
@@ -300,9 +317,10 @@ def count_standalone_by_node(conn: sqlite3.Connection, *, now_epoch: float) -> d
             AND observer.state = 'active' AND observer.expires_at > ?
             AND {_PROVIDER_MATCH}
         )
+        {scope}
         GROUP BY +node_id
         """,
-        (now_epoch, now_epoch),
+        (now_epoch, now_epoch, *scope_params),
     ).fetchall()
     return {str(node_id): int(count) for node_id, count in rows}
 

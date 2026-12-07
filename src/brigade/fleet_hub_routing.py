@@ -1760,17 +1760,29 @@ def release_reservation(conn: sqlite3.Connection, request: Any, caller_node: str
         raise
 
 
-def snapshot(conn: sqlite3.Connection, *, include_center_links: bool = False) -> dict[str, Any]:
-    """Safe UI contract. Missing counts stay unknown, never invented as zero."""
+_HEALTH_UNREAD: Any = object()
+
+
+def snapshot(
+    conn: sqlite3.Connection, *, include_center_links: bool = False, t3_health: Any = _HEALTH_UNREAD
+) -> dict[str, Any]:
+    """Safe UI contract. Missing counts stay unknown, never invented as zero.
+
+    ``t3_health`` is the ``fleet_t3_health.classify_nodes`` result when the caller has already read it
+    inside its own snapshot (the Deck does, for the nodes it shows). Left out, this reads it itself, so
+    every other caller keeps the fleet-wide read and the same placement and admission semantics.
+    """
     from .worklore_store import _read_snapshot
 
     ensure_schema(conn)
     # A Center URL and the telemetry it belongs to must come from the same read.
     with _read_snapshot(conn):
-        return _snapshot(conn, include_center_links=include_center_links)
+        return _snapshot(conn, include_center_links=include_center_links, t3_health=t3_health)
 
 
-def _snapshot(conn: sqlite3.Connection, *, include_center_links: bool) -> dict[str, Any]:
+def _snapshot(
+    conn: sqlite3.Connection, *, include_center_links: bool, t3_health: Any = _HEALTH_UNREAD
+) -> dict[str, Any]:
     current = fleet_hub_policy.current_policy(conn)
     document = current["document"]
     now = _now()
@@ -1779,7 +1791,8 @@ def _snapshot(conn: sqlite3.Connection, *, include_center_links: bool) -> dict[s
     # Imported here: fleet_t3_health imports this module at load time.
     from . import fleet_t3_health
 
-    t3_health = fleet_t3_health.classify_nodes(conn, now)
+    if t3_health is _HEALTH_UNREAD:
+        t3_health = fleet_t3_health.classify_nodes(conn, now)
     machines_config = document.get("machines", {})
     center_urls = {}
     if include_center_links:
@@ -1961,7 +1974,9 @@ def _authority_projection(conn: sqlite3.Connection) -> dict[str, Any]:
     return {"active": activated, "status": "active" if activated else "staged"}
 
 
-def control_plane_status(conn: sqlite3.Connection, *, include_center_links: bool = False) -> dict[str, Any]:
+def control_plane_status(
+    conn: sqlite3.Connection, *, include_center_links: bool = False, t3_health: Any = _HEALTH_UNREAD
+) -> dict[str, Any]:
     """Shared projection for authenticated status clients and the internal Deck.
 
     Sessions here are the slim :mod:`brigade.fleet_status_sessions` projection,
@@ -1969,7 +1984,7 @@ def control_plane_status(conn: sqlite3.Connection, *, include_center_links: bool
     rows stay on the policy page and the session endpoints.
     Only the Deck's server-side adapter opts into Center URLs.
     """
-    snap = snapshot(conn, include_center_links=include_center_links)
+    snap = snapshot(conn, include_center_links=include_center_links, t3_health=t3_health)
     return {
         "schema": CONTROL_PLANE_SCHEMA,
         "authority": _authority_projection(conn),
